@@ -49,7 +49,7 @@ impl Device {
     }
 
     pub(crate) fn music_dir(&self) -> PathBuf {
-        self.root.join(MUSIC_DIR)
+        self.root.join("iPod_Control").join("Music")
     }
 
     /// 기기에 있는 DB 서명을 확인한다. 아이팟에는 아무것도 쓰지 않는다.

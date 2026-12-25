@@ -162,7 +162,7 @@ fn choose_location(device: &Device) -> Result<(String, PathBuf), Error> {
             .take(4)
             .collect();
         let location = format!("{folder}/{name}.mp3");
-        let path = music.join(&location);
+        let path = music.join(folder).join(format!("{name}.mp3"));
         if !path.exists() {
             return Ok((location, path));
         }

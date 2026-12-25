@@ -108,6 +108,11 @@ impl Mp3 {
     }
 }
 
+/// 한글이나, 한글 글꼴로 적던 `…`·`～` 같은 기호. 한자는 우연히 맞아떨어진 유럽 문자일 수 있어 뺀다.
+fn is_korean_text(c: char) -> bool {
+    matches!(c, '가'..='힣' | '\u{2000}'..='\u{33ff}' | '\u{ff00}'..='\u{ffef}')
+}
+
 /// CP949로 적고 Latin-1이라고 표시한 옛날 한글 태그를 바로잡는다.
 fn repair_korean(text: &str) -> String {
     let latin1: Option<Vec<u8>> = text.chars().map(|c| u8::try_from(c).ok()).collect();
@@ -121,7 +126,7 @@ fn repair_korean(text: &str) -> String {
         let decoded =
             encoding_rs::EUC_KR.decode_without_bom_handling_and_without_replacement(&bytes);
         if let Some(decoded) = decoded
-            && decoded.chars().any(|c| ('가'..='힣').contains(&c))
+            && decoded.chars().any(is_korean_text)
         {
             return decoded.into_owned();
         }
@@ -139,6 +144,8 @@ mod tests {
         let misread: String = bytes.iter().map(|&byte| char::from(byte)).collect();
         assert_eq!(repair_korean(&misread), "노래 제목");
         assert_eq!(repair_korean("노래 제목"), "노래 제목");
+        assert_eq!(repair_korean("The Life¡¦Blues"), "The Life…Blues");
+        assert_eq!(repair_korean("éè"), "éè");
         assert_eq!(repair_korean("Café"), "Café");
         assert_eq!(repair_korean("Ångel"), "Ångel");
         assert_eq!(repair_korean("Plain"), "Plain");
