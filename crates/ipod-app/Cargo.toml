@@ -4,6 +4,7 @@ description = "MyOldIpod 화면 앱"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "MyOldIpod"

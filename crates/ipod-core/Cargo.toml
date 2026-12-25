@@ -4,6 +4,7 @@ description = "아이팟 나노 6세대의 기기 탐색과 DB 처리"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 # 다른 크레이트의 테스트에서 쓰는 가짜 기기.

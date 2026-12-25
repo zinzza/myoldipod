@@ -13,6 +13,7 @@
 [![Latest release](https://img.shields.io/github/v/release/zinzza/myoldipod)](https://github.com/zinzza/myoldipod/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/zinzza/myoldipod/total)](https://github.com/zinzza/myoldipod/releases)
 [![Test](https://github.com/zinzza/myoldipod/actions/workflows/test.yml/badge.svg)](https://github.com/zinzza/myoldipod/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
 ![iPod nano 6](https://img.shields.io/badge/iPod%20nano-6th%20generation-ff7a59)
 
@@ -164,6 +165,10 @@ cargo build --release -p ipod-app
 `target\release\MyOldIpod.exe`가 만들어진다. 명령줄 도구, 테스트, 코드 구성은 [개발 안내](Docs/development.md)에 있다.
 
 ---
+
+## License · 라이선스
+
+[MIT](LICENSE). `crates/hashab` keeps the original [Unlicense](crates/hashab/LICENSE). · [MIT 라이선스](LICENSE)를 따른다. `crates/hashab`은 원본의 [Unlicense](crates/hashab/LICENSE)를 그대로 따른다.
 
 ## Credits · 출처
 
