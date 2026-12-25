@@ -1,6 +1,6 @@
 //! 앨범 표지를 MusicBrainz에서 찾고 Cover Art Archive에서 내려받는다. 둘 다 키가 필요 없다.
 //!
-//! 검색어(아티스트와 앨범 이름) 말고는 아무것도 보내지 않는다.
+//! 검색어(아티스트와 앨범 이름)와 프로그램 정보 말고는 아무것도 보내지 않는다.
 
 use std::sync::Mutex;
 use std::thread;
@@ -8,7 +8,12 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-/// 서버에 알리는 프로그램 이름.
+/// MusicBrainz는 프로그램 이름과 연락처를 요구한다. 다른 서버에는 이름만 일반적으로 알린다.
+const MUSICBRAINZ_USER_AGENT: &str = concat!(
+    "MyOldIpod/",
+    env!("CARGO_PKG_VERSION"),
+    " ( https://github.com/zinzza/myoldipod )"
+);
 const USER_AGENT: &str = "cover-search/0.1";
 const RESULT_LIMIT: &str = "12";
 /// 서버가 바쁘다고 할 때 다시 물어보는 횟수.
@@ -119,6 +124,7 @@ impl CoverSearch {
             let mut response = self
                 .agent
                 .get(&url)
+                .header("User-Agent", MUSICBRAINZ_USER_AGENT)
                 .query("query", query)
                 .query("fmt", "json")
                 .query("limit", RESULT_LIMIT)
@@ -267,6 +273,8 @@ pub mod tests {
     pub struct FakeServer {
         pub url: String,
         pub requests: Arc<Mutex<Vec<String>>>,
+        /// 요청마다 받은 `User-Agent`.
+        agents: Arc<Mutex<Vec<String>>>,
     }
 
     impl FakeServer {
@@ -275,6 +283,8 @@ pub mod tests {
             let url = format!("http://{}", listener.local_addr().unwrap());
             let requests = Arc::new(Mutex::new(Vec::new()));
             let log = requests.clone();
+            let agents = Arc::new(Mutex::new(Vec::new()));
+            let agent_log = agents.clone();
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
@@ -282,10 +292,13 @@ pub mod tests {
                     let Some(Ok(first)) = lines.next() else {
                         continue;
                     };
-                    while lines
-                        .next()
-                        .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
-                    {
+                    let headers = lines.map_while(Result::ok);
+                    for header in headers.take_while(|line| !line.is_empty()) {
+                        if let Some((name, value)) = header.split_once(": ")
+                            && name.eq_ignore_ascii_case("user-agent")
+                        {
+                            agent_log.lock().unwrap().push(value.to_owned());
+                        }
                     }
                     let path = first.split(' ').nth(1).unwrap().to_owned();
                     let (status, body) = reply(&path);
@@ -298,7 +311,11 @@ pub mod tests {
                     let _ = stream.write_all(&body);
                 }
             });
-            Self { url, requests }
+            Self {
+                url,
+                requests,
+                agents,
+            }
         }
 
         pub fn search(&self) -> CoverSearch {
@@ -328,6 +345,12 @@ pub mod tests {
         let image = |album| search.image(album, ImageSize::Small).unwrap();
         assert_eq!(image(&albums[0]).as_deref(), Some(&b"image"[..]));
         assert_eq!(image(&albums[1]), None);
+        let agents = server.agents.lock().unwrap();
+        assert_eq!(
+            agents[..],
+            [MUSICBRAINZ_USER_AGENT, USER_AGENT, USER_AGENT],
+            "연락처는 MusicBrainz에만 알린다"
+        );
     }
 
     #[test]
