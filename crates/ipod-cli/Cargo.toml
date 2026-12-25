@@ -1,12 +1,12 @@
 [package]
 name = "ipod-cli"
-description = "아이팟 나노 6세대 명령줄 도구"
+description = "MyOldIpod 명령줄 도구"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "ipod"
+name = "myoldipod-cli"
 path = "src/main.rs"
 
 [dependencies]

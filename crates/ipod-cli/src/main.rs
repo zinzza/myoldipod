@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use ipod_core::{Device, Error};
 
 const USAGE: &str = "\
-사용법: ipod <명령>
+사용법: myoldipod-cli <명령>
 
 명령:
   verify    연결된 아이팟의 DB 서명을 확인한다(읽기 전용)";

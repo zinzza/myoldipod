@@ -1,5 +1,7 @@
 # 제품 계획
 
+프로그램 이름은 **MyOldIpod**이다. 화면 앱의 실행 파일은 `MyOldIpod.exe`, 명령줄 도구는 `myoldipod-cli.exe`로 한다.
+
 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows 앱을 Rust로 만든다. iTunes 없이 MP3를 끌어다 놓으면 끝나는 것이 목표다.
 
 ## 단계

@@ -1,4 +1,4 @@
-# 아이팟 나노 6세대 음악 넣기
+# MyOldIpod
 
 iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows 앱이다. 지금은 연결된 아이팟의 DB 서명을 확인하는 데까지 되어 있고, 곡을 넣는 기능은 아직 없다. 전체 계획은 [제품 계획](Docs/Research/00-product-plan.md)에 있다.
 
@@ -22,6 +22,6 @@ cargo test --workspace
 | --- | --- |
 | `crates/hashab` | DB 서명 계산 |
 | `crates/ipod-core` | 기기 찾기, DB 서명 확인 |
-| `crates/ipod-cli` | `ipod` 명령 |
+| `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
 
 작업 규칙은 [Docs/Rules](Docs/Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
