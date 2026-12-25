@@ -1,0 +1,6 @@
+[package]
+name = "hashab"
+description = "아이팟 나노 6세대 DB 서명(HashAB)의 순수 Rust 구현"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
