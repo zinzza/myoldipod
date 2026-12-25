@@ -913,6 +913,11 @@ fn moves_through_the_other_lists_with_the_keyboard() {
     key(&mut app, Key::ArrowDown);
     assert_eq!(list(&app), (Some(1), 3));
     assert_eq!(fixture.songs().len(), 4);
+    // 고른 곡을 스페이스 키로 듣는다.
+    key(&mut app, Key::Space);
+    wait_for(&mut app, "일시 정지 B");
+    assert_eq!(fixture.speaker.heard().songs.len(), 1);
+    click(&mut app, "재생 끝내기");
 
     drop_files(&mut app, &[&songs[0], &songs[1], &songs[2]]);
     wait(&mut app, "세 곡", |app| {
