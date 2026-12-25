@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use crate::add::add_songs_within;
 use crate::artwork::tests::png;
 use crate::sort::sort_key;
-use crate::testing::{empty_nano, write_mp3};
+use crate::testing::{empty_nano, nano_from_backup, write_tagged_mp3};
 use crate::{
     AddedSong, BackupStore, Cover, Device, DeviceId, Error, Mp3, Progress, SongToAdd, add_songs,
     list_songs,
@@ -39,15 +39,8 @@ impl Fixture {
     fn from_backup(backup: &Path) -> Self {
         let temp = TempDir::new().unwrap();
         let root = temp.path().join("device");
-        copy_dir(&backup.join("iPod_Control"), &root.join("iPod_Control"));
-        fs::create_dir_all(root.join("iPod_Control/Music/F00")).unwrap();
-        let manifest = fs::read_to_string(backup.join("manifest.json")).unwrap();
-        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-        let id = u64::from_str_radix(manifest["device_id"].as_str().unwrap(), 16).unwrap();
-        Self {
-            device: Device::new(root, id.to_be_bytes()),
-            temp,
-        }
+        let device = nano_from_backup(backup, &root);
+        Self { device, temp }
     }
 
     fn library(&self, name: &str) -> Connection {
@@ -56,7 +49,7 @@ impl Fixture {
 
     fn mp3(&self, name: &str, tag: impl FnOnce(&mut Tag)) -> Mp3 {
         let path = self.temp.path().join(name);
-        write_mp3(&path, tag);
+        write_tagged_mp3(&path, tag);
         Mp3::read(&path).unwrap()
     }
 
@@ -72,19 +65,6 @@ impl Fixture {
     fn new_backup_dir(&self) -> PathBuf {
         let name = format!("backup-{}", rand::random::<u64>());
         self.temp.path().join(name)
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let path = entry.unwrap().path();
-        let target = to.join(path.file_name().unwrap());
-        if path.is_dir() {
-            copy_dir(&path, &target);
-        } else {
-            fs::copy(&path, target).unwrap();
-        }
     }
 }
 

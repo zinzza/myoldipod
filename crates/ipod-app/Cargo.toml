@@ -1,0 +1,25 @@
+[package]
+name = "ipod-app"
+description = "MyOldIpod 화면 앱"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "MyOldIpod"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.38.1"
+egui_extras = "0.38.1"
+ipod-core.workspace = true
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+ureq = { version = "3.6.0", features = ["json"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+ipod-core = { workspace = true, features = ["testing"] }
+tempfile = "3.27.0"

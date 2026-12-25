@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use lofty::config::WriteOptions;
-use lofty::tag::{Tag, TagExt, TagType};
+use lofty::tag::{Accessor, Tag, TagExt, TagType};
 use rusqlite::Connection;
 
 use crate::artwork::empty_database;
@@ -48,8 +48,40 @@ pub fn empty_nano(root: &Path, id: DeviceId) -> Device {
     Device::new(root, id)
 }
 
+/// 실제 기기의 백업을 폴더 `root`로 복사해 기기를 만든다. 백업에는 음악 파일이 없다.
+pub fn nano_from_backup(backup: &Path, root: &Path) -> Device {
+    copy_dir(&backup.join("iPod_Control"), &root.join("iPod_Control"));
+    fs::create_dir_all(root.join("iPod_Control/Music/F00")).unwrap();
+    let manifest = fs::read_to_string(backup.join("manifest.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    let id = u64::from_str_radix(manifest["device_id"].as_str().unwrap(), 16).unwrap();
+    Device::new(root, id.to_be_bytes())
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            fs::copy(&path, target).unwrap();
+        }
+    }
+}
+
+/// 제목, 아티스트, 앨범이 적힌 소리 없는 MP3를 만든다.
+pub fn write_mp3(path: &Path, title: &str, artist: &str, album: &str) {
+    write_tagged_mp3(path, |tag| {
+        tag.set_title(title.to_owned());
+        tag.set_artist(artist.to_owned());
+        tag.set_album(album.to_owned());
+    });
+}
+
 /// 소리 없는 MP3(MPEG-1 Layer III, 128kbps, 44.1kHz) 약 2.6초를 만든다.
-pub fn write_mp3(path: &Path, tag: impl FnOnce(&mut Tag)) {
+pub(crate) fn write_tagged_mp3(path: &Path, tag: impl FnOnce(&mut Tag)) {
     let mut frame = vec![0; 417];
     frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
     fs::write(path, frame.repeat(100)).unwrap();

@@ -3,7 +3,7 @@
 - 상태: 활성
 - 기록일: 2026-10-17
 - 규칙: 이 프로젝트의 요청 접수부터 사용자 확인·종료까지 아래 흐름을 따른다. 이 문서는 [작업 및 기억 규칙](./00-working-rules.md)과 [GitHub 이슈 운영 규칙](./01-github-issue-workflow.md)을 한 흐름으로 묶은 것이며, 두 문서와 다르면 두 문서가 우선한다.
-- 관련 문서: [제품 계획](../Research/00-product-plan.md), [기기 형식](../Research/01-device-format.md)
+- 관련 문서: [제품 계획](../Research/00-product-plan.md), [기기 형식](../Research/01-device-format.md), [표지를 가져올 곳](../Research/02-cover-sources.md)
 
 ## 1. 전체 흐름
 
