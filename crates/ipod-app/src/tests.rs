@@ -252,8 +252,13 @@ fn searches_and_chooses_a_cover() {
     click(&mut app, "표지 검색");
     wait_for(&mut app, "DJ & DOC - First");
     wait_enabled(&mut app, "DJ & DOC - First");
+    let top = |app: &Harness<App>, label| app.get_by_label(label).rect().top();
+    let before = top(&app, "이 표지 쓰기");
+    let tile = app.get_by_label("DJ & DOC - First").rect();
+    assert!(before > tile.bottom(), "단추가 표지를 가리지 않는다");
     click(&mut app, "DJ & DOC - First");
     wait_enabled(&mut app, "이 표지 쓰기");
+    assert_eq!(top(&app, "이 표지 쓰기"), before);
     screenshot(&mut app, "5-표지-고르기");
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1080.0, 720.0));
     for label in ["표지 고르기", "이 표지 쓰기"] {

@@ -1,58 +1,172 @@
-# MyOldIpod
+<div align="center">
 
-iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows 앱이다. MP3나 폴더를 창에 끌어다 놓고, 표지를 검색해 고르고, 한 번에 넣는다.
+<img src="assets/icon.png" width="96" alt="MyOldIpod icon">
 
-## 앱 실행
+<h1>MyOldIpod</h1>
 
-```powershell
-cargo run --release -p ipod-app
-```
+<a href="assets/intro.mp4">
+  <img src="assets/intro.webp" width="880" alt="MyOldIpod demo: drag MP3s into the window, search for album art, pick a cover, and copy everything to an iPod nano. MP3를 끌어다 놓고, 표지를 검색해 고르고, 아이팟 나노에 한 번에 넣는다.">
+</a>
 
-- **곡 넣기**: MP3나 폴더를 끌어다 놓는다. 제목·아티스트·앨범을 고칠 수 있고, 원본 파일은 바꾸지 않는다. 아이팟에 이미 있는 곡은 빼고 넣는다.
-- **표지**: MP3에 들어 있는 사진, 같은 폴더의 `Folder.jpg`·`cover.jpg` 순으로 자동으로 쓴다. 없으면 검색해서 고르거나 그림 파일을 창에 놓는다. 검색할 때 아티스트와 앨범 이름, 그리고 이 앱의 이름과 저장소 주소가 MusicBrainz로 전송된다.
-- **아이팟 곡 목록**: 들어 있는 곡을 찾고, 골라서 사진을 채우거나 지우거나 재생목록에 담는다. 아이팟의 MP3 안에 든 사진을 찾아 채울 수도 있다.
-- **재생목록**: 만들고, 이름과 순서를 바꾸고, 지운다. "아이팟에 저장"을 눌러야 아이팟에 쓴다. 스마트 재생목록은 보기만 한다.
-- **백업**: 아이팟을 고치기 전마다 자동으로 백업하고, 고른 백업으로 되돌릴 수 있다. 지운 곡은 음악 파일까지 백업해 두므로 함께 돌아온다.
+[Watch the 20-second intro · 20초 소개 영상 보기 (MP4, sound · 소리 포함)](assets/intro.mp4)
 
-아이팟에 쓰는 동안에는 케이블을 뽑지 않는다.
+[![Latest release](https://img.shields.io/github/v/release/zinzza/myoldipod)](https://github.com/zinzza/myoldipod/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/zinzza/myoldipod/total)](https://github.com/zinzza/myoldipod/releases)
+[![Test](https://github.com/zinzza/myoldipod/actions/workflows/test.yml/badge.svg)](https://github.com/zinzza/myoldipod/actions/workflows/test.yml)
+![Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
+![iPod nano 6](https://img.shields.io/badge/iPod%20nano-6th%20generation-ff7a59)
 
-전체 계획은 [제품 계획](Docs/Research/00-product-plan.md)에 있다.
+**Put MP3s and album art on an iPod nano (6th generation). No iTunes needed.**
+**iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는다.**
 
-## 사용
+[![Download for Windows · Windows용 다운로드](https://img.shields.io/badge/Download_for_Windows_%C2%B7_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-.exe-2ea44f?style=for-the-badge)](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe)
 
-아이팟을 연결하고 실행한다.
+**[English](#english)** · **[한국어](#한국어)**
 
-| 명령 | 하는 일 | 아이팟에 쓰기 |
-| --- | --- | --- |
-| `cargo run -p ipod-cli -- list` | 들어 있는 곡 보기 | 안 함 |
-| `cargo run -p ipod-cli -- add <MP3> [--cover <그림>]` | MP3 한 곡과 앨범 사진 넣기 | 함 |
-| `cargo run -p ipod-cli -- verify` | DB 서명 확인 | 안 함 |
-| `cargo run -p ipod-cli -- backup` | DB와 앨범 사진을 `사용자 폴더\MyOldIpod\Backups`에 백업 | 안 함 |
-| `cargo run -p ipod-cli -- restore <백업 폴더>` | 백업 당시로 되돌리기 | 함 |
+Unofficial. Not affiliated with Apple. · 비공식 프로그램이며 Apple과 관계가 없다.
 
-`add`는 넣기 전에 자동으로 백업하고, 쓰다가 실패하면 되돌린다. `--cover`를 생략하면 MP3에 들어 있는 사진을 쓴다.
+</div>
 
-백업에 음악 파일은 앱에서 지운 곡의 것만 들어간다. 다른 방법으로 지운 음악 파일은 복원해도 돌아오지 않는다. 복원은 시작하기 전에 지금 상태를 먼저 백업한다.
+---
 
-## 개발
+## English
 
-```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+[Install](#install) · [Getting started](#getting-started) · [Backups](#backups) · [Privacy](#privacy) · [Good to know](#good-to-know) · [Build](#build)
 
-실제 아이팟의 백업이 있으면 그 사본을 고쳐 보는 테스트도 돌릴 수 있다.
+- **Drag and drop.** Drop MP3s or whole folders into the window and copy them all at once. Songs already on the iPod are skipped.
+- **Album art.** Covers come from the MP3 or its folder. If there isn't one, search online and pick the one you like.
+- **Tidy up.** Fill in missing covers, delete songs, and make playlists.
+- **Backed up first.** Every change to the iPod is backed up to your PC before it is written.
 
-```powershell
-$env:MYOLDIPOD_BACKUP = "<백업 폴더>"; $env:MYOLDIPOD_MUSIC = "<음악 폴더>"; cargo test --workspace -- --include-ignored
-```
+The app's interface is in Korean only for now. The guide below gives the Korean button names.
 
-| 크레이트 | 역할 |
+### Install
+
+1. Download [`MyOldIpod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe).
+2. Put it in any folder and run it. There is no installer and nothing else to install.
+
+The program is not code-signed, so Windows may show "Windows protected your PC" the first time. Click `More info`, then `Run anyway`. You can check the file against [`SHA256SUMS.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/SHA256SUMS.txt).
+
+| You need | Details |
 | --- | --- |
-| `crates/hashab` | DB 서명 계산 |
-| `crates/ipod-core` | 기기 찾기, 곡 추가·삭제·목록, 앨범 사진, 재생목록, 서명 확인, 백업과 복원 |
-| `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
-| `crates/ipod-app` | 화면 앱 `MyOldIpod.exe`: 끌어다 놓기, 곡 목록, 표지 검색, 재생목록, 백업과 복원 |
+| Windows | 10 or 11, 64-bit |
+| iPod | iPod nano 6th generation (the small square one with a touchscreen). Other models are not supported, and the app won't write to them |
+| Connection | The iPod must show up as a drive in File Explorer |
+| Music | MP3 files |
 
-작업 규칙은 [Docs/Rules](Docs/Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
+### Getting started
+
+1. Connect the iPod and start the app. The top right shows its drive letter and free space.
+2. On `곡 넣기` (Add songs), drop in MP3s or folders. You can edit the title, artist, and album. Your original files are not changed.
+3. For songs without a cover, click `표지 검색` (Search covers), pick one, and click `이 표지 쓰기` (Use this cover). You can also drop an image file into the window.
+4. Click `아이팟에 N곡 넣기` (Add N songs to iPod).
+5. When it finishes, safely remove the iPod in Windows, then unplug it.
+
+| Tab | What it does |
+| --- | --- |
+| `곡 넣기` Add songs | Add MP3s, edit their details, and choose covers |
+| `아이팟 곡 목록` Songs on iPod | Find songs, fill in covers, add songs to playlists, or delete them |
+| `재생목록` Playlists | Create, rename, reorder, and delete playlists. Click `아이팟에 저장` (Save to iPod) to write the changes. Smart playlists are view-only |
+| `백업` Backups | Back up now, or restore an earlier backup |
+
+### Backups
+
+Backups are kept in `%USERPROFILE%\MyOldIpod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored.
+
+Old backups are not deleted automatically. Delete the folders you no longer need.
+
+### Privacy
+
+The app goes online only when you search for covers. It sends the artist and album name, plus the app's name, version, and repository address, to [MusicBrainz](https://musicbrainz.org), and downloads images from the [Cover Art Archive](https://coverartarchive.org).
+
+### Good to know
+
+- **Don't unplug the iPod while the app is writing.**
+- Adding a song with its cover and playing it has been confirmed on a real iPod nano. **Filling in covers for existing songs, deleting songs, playlists, and restoring a backup have not.** They were tested only on copies of a real iPod's data. Try them with a song or two first.
+- If you sync with iTunes later, it may undo changes made here. This has not been tested.
+- Cover search is sometimes busy. Try again in a moment, or use an image file.
+
+### Build
+
+You need [Rust](https://rustup.rs) (stable, MSVC) and the C++ tools from Visual Studio Build Tools.
+
+```powershell
+cargo build --release -p ipod-app
+```
+
+This creates `target\release\MyOldIpod.exe`. Developer notes are in [Docs/development.md](Docs/development.md) (Korean).
+
+---
+
+## 한국어
+
+[설치](#설치) · [처음 쓰기](#처음-쓰기) · [백업](#백업) · [개인정보](#개인정보) · [주의사항](#주의사항) · [빌드](#빌드)
+
+- **끌어다 놓기.** MP3나 폴더를 창에 놓고 한 번에 넣는다. 아이팟에 이미 있는 곡은 빼고 넣는다.
+- **앨범 사진.** MP3나 폴더에 있는 사진을 자동으로 쓴다. 없으면 검색해서 마음에 드는 것을 고른다.
+- **정리.** 사진이 없는 곡에 사진을 채우고, 곡을 지우고, 재생목록을 만든다.
+- **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다.
+
+### 설치
+
+1. [`MyOldIpod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe)를 받는다.
+2. 원하는 폴더에 두고 실행한다. 설치 과정이 없고 따로 깔 것도 없다.
+
+서명하지 않은 프로그램이라 처음 실행할 때 Windows가 "PC 보호" 창을 띄울 수 있다. `추가 정보`를 누른 뒤 `실행`을 누른다. 받은 파일은 [`SHA256SUMS.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/SHA256SUMS.txt)로 대조할 수 있다.
+
+| 필요한 것 | 내용 |
+| --- | --- |
+| Windows | 10 또는 11, 64비트 |
+| 아이팟 | 아이팟 나노 6세대(터치 화면이 있는 작고 네모난 모델). 다른 기종은 지원하지 않으며 앱이 쓰지 않는다 |
+| 연결 | 파일 탐색기에 아이팟이 드라이브로 보여야 한다 |
+| 음악 | MP3 파일 |
+
+### 처음 쓰기
+
+1. 아이팟을 연결하고 앱을 켠다. 오른쪽 위에 드라이브와 남은 공간이 나온다.
+2. `곡 넣기`에 MP3나 폴더를 끌어다 놓는다. 제목, 아티스트, 앨범을 고칠 수 있고 원본 파일은 바뀌지 않는다.
+3. 사진이 없는 곡은 `표지 검색`을 눌러 고른 뒤 `이 표지 쓰기`를 누른다. 그림 파일을 창에 놓아도 된다.
+4. `아이팟에 N곡 넣기`를 누른다.
+5. 끝나면 Windows에서 아이팟을 안전하게 제거한 뒤 분리한다.
+
+| 화면 | 하는 일 |
+| --- | --- |
+| `곡 넣기` | MP3를 담고, 정보를 고치고, 표지를 정한다 |
+| `아이팟 곡 목록` | 들어 있는 곡을 찾아 사진을 채우거나, 재생목록에 담거나, 지운다 |
+| `재생목록` | 만들고, 이름과 순서를 바꾸고, 지운다. `아이팟에 저장`을 눌러야 아이팟에 쓴다. 스마트 재생목록은 보기만 한다 |
+| `백업` | 지금 백업하거나 이전 백업으로 되돌린다 |
+
+### 백업
+
+백업은 `%USERPROFILE%\MyOldIpod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다.
+
+오래된 백업을 자동으로 지우지 않는다. 필요 없는 폴더는 직접 지운다.
+
+### 개인정보
+
+표지를 검색할 때만 인터넷을 쓴다. 아티스트와 앨범 이름, 그리고 앱의 이름, 버전, 저장소 주소를 [MusicBrainz](https://musicbrainz.org)로 보내고, 그림은 [Cover Art Archive](https://coverartarchive.org)에서 받는다.
+
+### 주의사항
+
+- **앱이 쓰는 동안에는 아이팟을 뽑지 않는다.**
+- 곡과 앨범 사진을 넣고 재생하는 것은 실제 아이팟 나노에서 확인했다. **기존 곡에 사진 채우기, 곡 삭제, 재생목록, 백업 복원은 아직 실제 아이팟에서 확인하지 못했다.** 실제 아이팟 데이터의 사본으로만 테스트했다. 처음에는 한두 곡으로 해 본다.
+- 나중에 iTunes로 동기화하면 여기서 바꾼 내용이 되돌아갈 수 있다. 확인해 보지 않았다.
+- 표지 검색 서버가 바쁠 때가 있다. 잠시 뒤에 다시 검색하거나 그림 파일을 쓴다.
+
+### 빌드
+
+[Rust](https://rustup.rs)(stable, MSVC)와 Visual Studio Build Tools의 C++ 도구가 필요하다.
+
+```powershell
+cargo build --release -p ipod-app
+```
+
+`target\release\MyOldIpod.exe`가 만들어진다. 명령줄 도구, 테스트, 코드 구성은 [개발 안내](Docs/development.md)에 있다.
+
+---
+
+## Credits · 출처
+
+- [dstaley/hashab](https://github.com/dstaley/hashab) (The Unlicense) — the database signature, ported to Rust in `crates/hashab` · DB 서명 계산을 Rust로 옮겼다. `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
+- [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org) — cover search · 표지 검색
+- Licenses of the bundled libraries · 함께 들어간 라이브러리의 라이선스: [`THIRD-PARTY-LICENSES.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/THIRD-PARTY-LICENSES.txt)

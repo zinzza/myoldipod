@@ -127,12 +127,10 @@ impl CoverPicker {
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             let (list, preview) = area.split_left_right_at_x(area.right() - PREVIEW);
             let list = list.with_max_x(list.right() - 20.0);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-                self.results(ui, height, &mut action);
-            });
-            ui.scope_builder(egui::UiBuilder::new().max_rect(preview), |ui| {
-                self.preview(ui, height);
-            });
+            // 두 영역의 실제 높이는 내용에 따라 다르므로 아래 단추의 자리에 영향을 주지 않게 한다.
+            let mut child = |rect| ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            self.results(&mut child(list), height, &mut action);
+            self.preview(&mut child(preview), height);
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("그림 파일에서 고르기…").clicked() {

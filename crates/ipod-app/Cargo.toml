@@ -23,3 +23,6 @@ egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 ipod-core = { workspace = true, features = ["testing"] }
 tempfile = "3.27.0"
+
+[build-dependencies]
+winresource = "0.1.34"

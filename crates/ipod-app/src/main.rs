@@ -23,6 +23,8 @@ use std::error::Error;
 use eframe::egui;
 use ipod_core::{BackupStore, Device};
 
+const ICON: &[u8] = include_bytes!("../../../assets/icon.png");
+
 fn main() -> Result<(), Box<dyn Error>> {
     let services = work::Services {
         find_devices: Box::new(Device::find_all),
@@ -32,6 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MyOldIpod")
+            .with_icon(eframe::icon_data::from_png_bytes(ICON)?)
             .with_inner_size([1080.0, 720.0])
             .with_min_inner_size([820.0, 560.0]),
         ..Default::default()
