@@ -173,5 +173,6 @@ cargo build --release -p ipod-app
 ## Credits · 출처
 
 - [dstaley/hashab](https://github.com/dstaley/hashab) (The Unlicense) — the database signature, ported to Rust in `crates/hashab` · DB 서명 계산을 Rust로 옮겼다. `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
+- [AI-Account-Switcher](https://github.com/zinzza/AI-Account-Switcher) ([MIT](scripts/LICENSE-AI-Account-Switcher)) — the scripts in `scripts/` and the release guide are adapted from it · `scripts/`의 스크립트와 배포 절차 문서를 가져와 고쳤다.
 - [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org) — cover search · 표지 검색
 - Licenses of the bundled libraries · 함께 들어간 라이브러리의 라이선스: [`THIRD-PARTY-LICENSES.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/THIRD-PARTY-LICENSES.txt)

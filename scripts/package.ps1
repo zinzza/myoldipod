@@ -54,11 +54,24 @@ try {
         "`n==== $($package.name) $($package.version) ($($package.license)) $($package.repository)"
         $files | ForEach-Object { Get-Content $_ -Raw }
     }
+    # 라이선스 파일을 싣지 않은 라이브러리는 고를 수 있으면 Apache-2.0을 따르고, 그 전문을 한 번 싣는다
+    $bare = $packages.Where({ $_.source -and -not (Get-ChildItem (Split-Path $_.manifest_path) -File | Where-Object Name -Match '^(LICEN[SC]E|COPYING|NOTICE|UNLICENSE)') })
+    $texts = [ordered]@{ 'Apache-2.0' = @('serde', 'LICENSE-APACHE'); 'BSL-1.0' = @('error-code', 'LICENSE') }
+    foreach ($package in $bare) {
+        if (-not ($texts.Keys | Where-Object { $package.license.Contains($_) })) { throw "$($package.name)의 라이선스 전문이 없습니다: $($package.license)" }
+    }
+    $fullTexts = foreach ($id in $texts.Keys) {
+        $name, $file = $texts[$id]
+        $source = $packages.Where({ $_.name -eq $name })[0]
+        $names = $bare.Where({ $_.license.Contains($id) }).name -join ', '
+        "`n==== $id, used for: $names"
+        Get-Content (Join-Path (Split-Path $source.manifest_path) $file) -Raw
+    }
     # EDON-R'의 고지는 소스 파일 머리에 있다
     $edonr = Get-Content crates/hashab/src/edonr.rs | Where-Object { $_ -match '^//!' } | ForEach-Object { $_ -replace '^//! ?' }
     $fonts = $packages.Where({ $_.name -eq 'epaint_default_fonts' })[0]
     $fontNotices = Get-ChildItem (Join-Path (Split-Path $fonts.manifest_path) 'fonts') -Filter '*.txt' | ForEach-Object { "`n==== $($_.Name)"; Get-Content $_ -Raw }
-    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIpod includes the following third-party software.', '', "==== EDON-R'") + $edonr + $notices + $fontNotices) -Encoding utf8
+    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIpod includes the following third-party software.', '', "==== EDON-R'") + $edonr + $notices + $fullTexts + $fontNotices) -Encoding utf8
 
     $sums = foreach ($name in 'MyOldIpod.exe', 'THIRD-PARTY-LICENSES.txt') {
         "$((Get-FileHash "publish/$name" -Algorithm SHA256).Hash.ToLower())  $name"

@@ -78,4 +78,7 @@
 
 - [dstaley/hashab](https://github.com/dstaley/hashab) — HashAB의 C 구현(The Unlicense)
 - [reupen/ipod_manager](https://github.com/reupen/ipod_manager), [dstaley/clickwheel](https://github.com/dstaley/clickwheel) — 재생목록의 `container_ui` 값
+- [libgpod](https://github.com/fadingred/libgpod)(LGPL), [iOpenPod](https://github.com/TheRealSavi/iOpenPod)(GPL-3.0) — DB 열의 뜻
 - [buldiei/ipodsync](https://github.com/buldiei/ipodsync) — 나노 6·7세대용 Python 도구(MIT). 7세대에서만 확인됐고 앨범 사진 형식이 다르다
+
+hashab 말고는 형식을 이해하는 데만 참고했고 코드를 가져오지 않았다. 2026-12-25에 낱말 9개 이상이 이어서 같은 곳을 찾아 대조했으며, 겹친 것은 DB의 표와 열 이름, 0이 이어지는 숫자, 짧은 SQL 문장 하나뿐이다. 테스트용 표 구조(`testdata/*.sql`)는 실제 기기의 DB에서 뽑았다. GPL·LGPL 코드는 앞으로도 옮기지 않는다.
