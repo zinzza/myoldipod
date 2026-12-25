@@ -150,16 +150,7 @@ impl Backup {
                 report.unchanged += 1;
                 continue;
             }
-            // 쓰는 도중 연결이 끊겨도 원래 파일이 반쯤 덮이지 않도록 옆에 쓴 뒤 바꿔 넣는다.
-            let mut temporary = target.as_os_str().to_owned();
-            temporary.push(".new");
-            let temporary = PathBuf::from(temporary);
-            copy(&self.dir.join(&file.path), &temporary)?;
-            if hash_file(&temporary)? != (file.size, file.sha1.clone()) {
-                fs::remove_file(&temporary).at(&temporary)?;
-                return Err(Error::WriteMismatch(target));
-            }
-            fs::rename(&temporary, &target).at(&target)?;
+            install(&self.dir.join(&file.path), &target)?;
             report.written += 1;
         }
 
@@ -224,6 +215,26 @@ fn list_files(root: &Path) -> Result<Vec<String>, Error> {
     }
     files.sort();
     Ok(files)
+}
+
+/// 파일을 기기에 쓰고 제대로 써졌는지 확인한다.
+///
+/// 쓰는 도중 연결이 끊겨도 원래 파일이 반쯤 덮이지 않도록 옆에 쓴 뒤 바꿔 넣는다.
+pub(crate) fn install(from: &Path, target: &Path) -> Result<(), Error> {
+    let mut temporary = target.as_os_str().to_owned();
+    temporary.push(".new");
+    let temporary = PathBuf::from(temporary);
+    let result = copy(from, &temporary).and_then(|written| {
+        if hash_file(&temporary)? != written {
+            return Err(Error::WriteMismatch(target.to_owned()));
+        }
+        fs::rename(&temporary, target).at(target)
+    });
+    if result.is_err() {
+        // 남은 임시 파일은 없어도 되므로 지우지 못해도 원래 오류를 알린다.
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// 파일을 복사해 디스크에 내려쓰고, 읽은 내용의 크기와 SHA1을 돌려준다.

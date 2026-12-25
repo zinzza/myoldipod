@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 ipod-core.workspace = true
 jiff = "1.1.1"
+unicode-width = "0.2.3"

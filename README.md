@@ -1,6 +1,6 @@
 # MyOldIpod
 
-iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows 앱이다. 지금은 DB 서명 확인과 백업·복원까지 되어 있고, 곡을 넣는 기능은 아직 없다. 전체 계획은 [제품 계획](Docs/Research/00-product-plan.md)에 있다.
+iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows 앱이다. 지금은 명령줄 도구로 한 곡씩 넣을 수 있고, 화면은 아직 없다. 전체 계획은 [제품 계획](Docs/Research/00-product-plan.md)에 있다.
 
 ## 사용
 
@@ -8,9 +8,13 @@ iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 Windows
 
 | 명령 | 하는 일 | 아이팟에 쓰기 |
 | --- | --- | --- |
+| `cargo run -p ipod-cli -- list` | 들어 있는 곡 보기 | 안 함 |
+| `cargo run -p ipod-cli -- add <MP3> [--cover <그림>]` | MP3 한 곡과 앨범 사진 넣기 | 함 |
 | `cargo run -p ipod-cli -- verify` | DB 서명 확인 | 안 함 |
 | `cargo run -p ipod-cli -- backup` | DB와 앨범 사진을 `사용자 폴더\MyOldIpod\Backups`에 백업 | 안 함 |
 | `cargo run -p ipod-cli -- restore <백업 폴더>` | 백업 당시로 되돌리기 | 함 |
+
+`add`는 넣기 전에 자동으로 백업하고, 쓰다가 실패하면 되돌린다. `--cover`를 생략하면 MP3에 들어 있는 사진을 쓴다.
 
 백업에 음악 파일은 들어가지 않는다. 백업한 뒤 음악 파일을 지웠다면 복원해도 그 곡은 재생되지 않는다. 복원은 시작하기 전에 지금 상태를 먼저 백업한다.
 
@@ -22,10 +26,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+실제 아이팟의 백업이 있으면 그 사본에 곡을 넣어 보는 테스트도 돌릴 수 있다.
+
+```powershell
+$env:MYOLDIPOD_BACKUP = "<백업 폴더>"; cargo test --workspace -- --include-ignored
+```
+
 | 크레이트 | 역할 |
 | --- | --- |
 | `crates/hashab` | DB 서명 계산 |
-| `crates/ipod-core` | 기기 찾기, DB 서명 확인, 백업과 복원 |
+| `crates/ipod-core` | 기기 찾기, 곡 추가와 목록, 앨범 사진, 서명 확인, 백업과 복원 |
 | `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
 
 작업 규칙은 [Docs/Rules](Docs/Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.

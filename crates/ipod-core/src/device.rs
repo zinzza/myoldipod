@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 use crate::{DeviceId, Error, FileContext, signature};
 
+/// 음악 폴더. `Locations.itdb`의 `base_location`에도 이렇게 적혀 있다.
+pub(crate) const MUSIC_DIR: &str = "iPod_Control/Music";
+
 /// 연결된 아이팟 한 대.
 #[derive(Debug, Clone)]
 pub struct Device {
@@ -36,17 +39,30 @@ impl Device {
         &self.id
     }
 
+    /// 곡 목록 SQLite DB들이 있는 폴더.
+    pub(crate) fn library_dir(&self) -> PathBuf {
+        self.root.join("iPod_Control/iTunes/iTunes Library.itlp")
+    }
+
+    pub(crate) fn artwork_dir(&self) -> PathBuf {
+        self.root.join("iPod_Control/Artwork")
+    }
+
+    pub(crate) fn music_dir(&self) -> PathBuf {
+        self.root.join(MUSIC_DIR)
+    }
+
     /// 기기에 있는 DB 서명을 확인한다. 아이팟에는 아무것도 쓰지 않는다.
     pub fn verify_signatures(&self) -> Result<SignatureReport, Error> {
-        let itunes = self.root.join("iPod_Control").join("iTunes");
-        let library = itunes.join("iTunes Library.itlp");
+        let library = self.library_dir();
+        let cdb = self.root.join("iPod_Control/iTunes/iTunesCDB");
         Ok(SignatureReport {
             locations: signature::verify_locations(
                 &read(&library.join("Locations.itdb"))?,
                 &read(&library.join("Locations.itdb.cbk"))?,
                 &self.id,
             )?,
-            itunes_cdb: signature::verify_itunes_cdb(&read(&itunes.join("iTunesCDB"))?, &self.id)?,
+            itunes_cdb: signature::verify_itunes_cdb(&read(&cdb)?, &self.id)?,
         })
     }
 }

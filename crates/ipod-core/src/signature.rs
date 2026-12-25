@@ -53,6 +53,13 @@ pub fn verify_locations(locations: &[u8], cbk: &[u8], device: &DeviceId) -> Resu
         && hashab::verify(signature, master, device))
 }
 
+/// `Locations.itdb`에 맞는 서명 파일(`.cbk`)을 만든다.
+pub fn sign_locations(locations: &[u8], device: &DeviceId, nonce: &hashab::Nonce) -> Vec<u8> {
+    let blocks = block_digests(locations);
+    let master = sha1(&blocks);
+    [&hashab::sign(&master, device, nonce)[..], &master, &blocks].concat()
+}
+
 /// `iTunesCDB`에 들어 있는 서명이 맞는지 확인한다. 압축된 파일 그대로를 대상으로 한다.
 pub fn verify_itunes_cdb(cdb: &[u8], device: &DeviceId) -> Result<bool, Error> {
     if !cdb.starts_with(b"mhbd") {
@@ -84,14 +91,7 @@ mod tests {
     fn sample_locations() -> (Vec<u8>, Vec<u8>) {
         // 마지막 블록이 1KB보다 짧은 경우까지 포함한다.
         let locations: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
-        let blocks = block_digests(&locations);
-        let master = sha1(&blocks);
-        let cbk = [
-            &hashab::sign(&master, &DEVICE, &NONCE)[..],
-            &master,
-            &blocks,
-        ]
-        .concat();
+        let cbk = sign_locations(&locations, &DEVICE, &NONCE);
         (locations, cbk)
     }
 

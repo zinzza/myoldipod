@@ -3,15 +3,25 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod add;
+mod artwork;
 mod backup;
 mod device;
+mod library;
+mod list;
+mod mp3;
 mod signature;
+mod sort;
 #[cfg(windows)]
 mod usb;
 
+pub use add::{AddedSong, add_song};
+pub use artwork::Cover;
 pub use backup::{Backup, RestoreReport};
 pub use device::{Device, SignatureReport};
 pub use hashab::DeviceId;
+pub use list::{Listing, SongEntry, list_songs};
+pub use mp3::{Mp3, Tags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -27,6 +37,29 @@ pub enum Error {
     BackupDamaged { path: PathBuf },
     #[error("다른 아이팟의 백업입니다")]
     OtherDevice,
+    #[error("MP3 파일이 아니거나 재생 정보를 읽을 수 없습니다: {0}")]
+    NotMp3(PathBuf),
+    #[error("{path}: 태그를 읽지 못했습니다: {source}")]
+    Mp3 {
+        path: PathBuf,
+        source: lofty::error::FileParseError,
+    },
+    #[error("앨범 사진을 읽지 못했습니다: {0}")]
+    Cover(#[source] image::ImageError),
+    #[error("임시 폴더를 만들지 못했습니다: {0}")]
+    Staging(#[source] io::Error),
+    #[error("DB를 처리하지 못했습니다: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("{cause}\n기기는 원래 상태로 되돌렸습니다")]
+    RolledBack { cause: Box<Error> },
+    #[error(
+        "{cause}\n기기를 되돌리지도 못했습니다: {rollback}\n아이팟을 다시 연결하고 이 백업을 복원하세요: {backup}"
+    )]
+    RollbackFailed {
+        cause: Box<Error>,
+        rollback: Box<Error>,
+        backup: PathBuf,
+    },
     #[error("쓴 내용이 원본과 다릅니다: {0}")]
     WriteMismatch(PathBuf),
 }
@@ -44,3 +77,6 @@ impl<T> FileContext<T> for io::Result<T> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
