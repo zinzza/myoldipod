@@ -53,6 +53,23 @@ $env:MYOLDIPOD_BACKUP = "<백업 폴더>"; $env:MYOLDIPOD_MUSIC = "<음악 폴�
 
 테스트에 쓰는 `tone.m4a`와 `lossless.m4a`는 ffmpeg로 만든 소리다. 다른 사람의 음악을 넣지 않는다.
 
+## 그리기와 메모리
+
+화면은 절전용 그래픽 장치에서 Vulkan으로 그리고, 그래픽 메모리를 조금씩 잡는다. 라이브러리의 기본값은 되는 방식을 모두 준비해 드라이버를 여러 벌 불러오고 메모리를 크게 잡는다. Vulkan으로 켜지지 않으면 되는 것을 찾아 다시 켠다. 글꼴은 파일을 메모리에 이어, 쓰는 부분만 올라오게 한다.
+
+그래픽 장치가 둘인 PC(NVIDIA와 인텔)에서 곡 목록을 연 뒤에 잰 값이다(2026-12-26, 작업 관리자의 메모리).
+
+| 방식 | 목록을 연 뒤 | 창 크기를 160번 바꾼 뒤 |
+| --- | --- | --- |
+| v0.4.0(기본값) | 145MB | 재지 않음 |
+| Vulkan(지금) | 56MB | 69MB |
+| DirectX 12 | 111MB | 113MB |
+| OpenGL | 28MB | 260MB |
+
+OpenGL은 인텔 드라이버가 창 크기마다 버퍼를 남겨 두어 쓰지 않는다. `glow`로 그려도 같고, 목록을 움직일 때 CPU를 훨씬 많이 쓴다.
+
+`WGPU_BACKEND`에 `dx12`, `vulkan`, `gl`을 적으면 그 방식으로 켠다. `VK_LOADER_DRIVERS_DISABLE`에 `*`를 적으면 Vulkan이 없는 PC처럼 되어 다시 켜는 경로를 확인할 수 있다.
+
 작업 규칙은 [Rules](Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
 
 배포는 [배포 절차](release.md)를, 전체 계획은 [제품 계획](Research/00-product-plan.md)을 따른다.

@@ -1,7 +1,8 @@
 //! 글꼴, 색, 자주 쓰는 모양.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
@@ -10,6 +11,7 @@ use eframe::egui::{
     TextureHandle, Theme, Ui, Vec2, WidgetInfo, accesskit::Role, epaint::RectShape, vec2,
 };
 use ipod_core::Language;
+use memmap2::Mmap;
 
 /// 굵은 글자.
 const STRONG: &str = "strong";
@@ -201,10 +203,10 @@ fn install_fonts(ctx: &egui::Context) {
         let mut names = Vec::new();
         for file in files {
             if !fonts.font_data.contains_key(*file) {
-                let Ok(bytes) = fs::read(windows.join("Fonts").join(file)) else {
+                let Ok(font) = map_file(&windows.join("Fonts").join(file)) else {
                     continue;
                 };
-                let data = Arc::new(FontData::from_owned(bytes));
+                let data = Arc::new(FontData::from_blob(Arc::new(font), 0));
                 fonts.font_data.insert((*file).to_owned(), data);
             }
             names.push((*file).to_owned());
@@ -213,6 +215,13 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.families.insert(family, names);
     }
     ctx.set_fonts(fonts);
+}
+
+/// 파일을 메모리에 잇는다. 읽은 부분만 메모리에 올라온다.
+fn map_file(path: &Path) -> io::Result<Mmap> {
+    let file = File::open(path)?;
+    // SAFETY: Windows의 글꼴이라 앱이 쓰는 동안 내용이 바뀌지 않는다.
+    unsafe { Mmap::map(&file) }
 }
 
 pub fn strong(text: impl Into<String>) -> RichText {
