@@ -63,7 +63,7 @@ try {
     $sums = foreach ($name in 'MyOldIpod.exe', 'THIRD-PARTY-LICENSES.txt') {
         "$((Get-FileHash "publish/$name" -Algorithm SHA256).Hash.ToLower())  $name"
     }
-    Set-Content publish/SHA256SUMS.txt $sums -Encoding ascii
+    Set-Content publish/SHA256SUMS.txt (($sums -join "`n") + "`n") -NoNewline -Encoding ascii
     Write-Host "== 완료 v$version"
     $sums | Write-Host
 }

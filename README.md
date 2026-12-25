@@ -16,7 +16,7 @@
 ![Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
 ![iPod nano 6](https://img.shields.io/badge/iPod%20nano-6th%20generation-ff7a59)
 
-**Put MP3s and album art on an iPod nano (6th generation). No iTunes needed.**
+**Put MP3s and album art on an iPod nano (6th generation). No iTunes needed.**<br>
 **iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는다.**
 
 [![Download for Windows · Windows용 다운로드](https://img.shields.io/badge/Download_for_Windows_%C2%B7_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-.exe-2ea44f?style=for-the-badge)](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe)
