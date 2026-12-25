@@ -44,6 +44,8 @@ pub enum Error {
         source: io::Error,
     },
     Usb(#[source] io::Error),
+    /// 다른 프로그램이 아이팟의 파일을 열어 두어 꺼낼 수 없다.
+    InUse,
     SongNotFound,
     /// 영어와 한국어 문구.
     Format(&'static str, &'static str),
@@ -80,9 +82,14 @@ impl fmt::Display for Error {
         let text = match self {
             Self::File { path, source } => format!("{}: {source}", path.display()),
             Self::Usb(error) => trf!(
-                "Could not look up USB devices: {error}",
-                "USB 장치를 조회하지 못했습니다: {error}"
+                "Could not use the USB device: {error}",
+                "USB 장치를 쓰지 못했습니다: {error}"
             ),
+            Self::InUse => tr!(
+                "Another program is using the iPod. Close File Explorer windows and other programs that show it, then try again",
+                "다른 프로그램이 아이팟을 쓰고 있습니다. 아이팟을 열어 둔 탐색기 창이나 프로그램을 닫고 다시 눌러 주세요"
+            )
+            .to_owned(),
             Self::SongNotFound => tr!(
                 "This song is not on the iPod. Please reload the list",
                 "아이팟에 없는 곡입니다. 목록을 다시 읽어 주세요"

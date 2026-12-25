@@ -428,6 +428,10 @@ fn lists_backups_of_this_device_newest_first() {
     }
     assert_eq!(store.list(&fixture.device).unwrap().len(), 7);
 
+    // 맨 처음 백업과 직접 만든 백업, 최근 백업은 정리하지 않는다.
+    let backups = store.list(&fixture.device).unwrap();
+    assert!(!BackupStore::outdated(&backups).contains(&true));
+
     let before_adding = store.new_dir(BackupReason::Adding);
     let name = before_adding.file_name().unwrap().to_str().unwrap();
     assert!(name.ends_with("_before-adding"), "{name}");
@@ -642,6 +646,54 @@ fn treats_an_album_by_several_artists_as_one() {
         &song.unwrap().title[..]
     });
     assert_eq!(titles.collect::<String>(), "DEFGHABC");
+}
+
+#[test]
+fn cleans_up_old_backups() {
+    let fixture = Fixture::new();
+    let store = BackupStore::new(fixture.temp.path().join("backups"));
+    let create = |name: &str, music: &[String]| {
+        Backup::create_with_music(&fixture.device, &store.root().join(name), music).unwrap();
+    };
+    let song = fixture.device.music_dir().join("F00/AAAA.mp3");
+    fs::create_dir_all(song.parent().unwrap()).unwrap();
+    fs::write(&song, "music").unwrap();
+    create("2026-01-01_000000_추가전", &[]);
+    create("2026-01-02_000000_before-adding", &[]);
+    create("2026-01-03_000000", &[]);
+    create(
+        "2026-01-04_000000_before-deleting",
+        &["F00/AAAA.mp3".into()],
+    );
+    create("2026-01-05_000000_사진전", &[]);
+    for day in 6..11 {
+        create(&format!("2026-01-{day:02}_000000_before-covers"), &[]);
+    }
+    let other = Device::new(fixture.device.root(), [9; 8]);
+    Backup::create(
+        &other,
+        &store.root().join("2026-01-02_000001_before-adding"),
+    )
+    .unwrap();
+
+    let days = || -> Vec<String> {
+        let backups = store.list(&fixture.device).unwrap();
+        let name =
+            |backup: &Backup| backup.dir().file_name().unwrap().to_string_lossy()[8..10].into();
+        backups.iter().map(name).collect()
+    };
+    let backups = store.list(&fixture.device).unwrap();
+    let outdated = BackupStore::outdated(&backups);
+    for (backup, _) in backups.into_iter().zip(outdated).filter(|(_, old)| *old) {
+        store.delete(backup).unwrap();
+    }
+    assert_eq!(days(), ["10", "09", "08", "07", "06", "04", "03", "01"]);
+    assert_eq!(store.list(&other).unwrap().len(), 1, "다른 아이팟의 백업");
+    assert_eq!(
+        fs::read_dir(store.root()).unwrap().count(),
+        9,
+        "남은 폴더가 없다"
+    );
 }
 
 #[test]

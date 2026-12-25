@@ -34,11 +34,14 @@ pub mod icon {
     pub const WARNING: &str = "\u{e7ba}";
     pub const SELECT_ALL: &str = "\u{e8b3}";
     pub const ALBUM: &str = "\u{e93c}";
+    pub const EJECT: &str = "\u{f847}";
     pub const DEVICE: &str = "\u{e88e}";
     pub const RESTORE: &str = "\u{e7a7}";
     pub const SAVE: &str = "\u{e74e}";
     pub const PLAY: &str = "\u{f5b0}";
     pub const PAUSE: &str = "\u{f8ae}";
+    pub const PREVIOUS: &str = "\u{e892}";
+    pub const NEXT: &str = "\u{e893}";
     pub const VOLUME: &str = "\u{e767}";
 }
 

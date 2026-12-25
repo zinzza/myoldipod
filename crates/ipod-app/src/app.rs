@@ -10,10 +10,11 @@ use crate::covers::google_images;
 use crate::keys;
 use crate::library_view::Thumbnails;
 use crate::picker::{self, CoverPicker, Image};
-use crate::playback::{Playback, Track};
+use crate::playback::{Command, Playback, Track, TrackId};
 use crate::playlists::Playlists;
 use crate::queue::{Art, KnownSongs, Queue, sort_dropped};
 use crate::selection::Selection;
+use crate::settings::{Settings, SettingsFile};
 use crate::theme::{self, Palette, icon};
 use crate::work::{BackupInfo, Library, Message, Services, Worker};
 use crate::{add_view, backup_view, library_view, playlist_view};
@@ -33,12 +34,17 @@ pub struct App {
     pub(crate) playlists: Playlists,
     pub(crate) thumbnails: Thumbnails,
     pub(crate) playback: Playback,
+    /// 마지막으로 저장한 값.
+    settings: Settings,
+    settings_file: SettingsFile,
     /// `selection`과 `playlists`의 곡들이 들어 있는 기기.
     editing: Option<Device>,
     /// 고른 곡을 지울지 묻고 있는지.
     pub(crate) confirm_remove: bool,
     /// 복원할지 묻고 있는 백업.
     pub(crate) confirm_restore: Option<BackupInfo>,
+    /// 지울지 묻고 있는 백업들.
+    pub(crate) confirm_delete: Vec<BackupInfo>,
     picker: Option<CoverPicker>,
     /// 표지를 검색한 횟수. 창을 다시 열어도 이어진다.
     searches: u64,
@@ -108,8 +114,10 @@ pub(crate) enum FileDialog {
 impl App {
     pub fn new(ctx: &egui::Context, services: Services) -> Self {
         theme::apply(ctx);
+        let (worker, settings_file) = Worker::start(ctx, services);
+        let settings = settings_file.load();
         Self {
-            worker: Worker::start(ctx, services),
+            worker,
             connection: Connection::Searching,
             queue: Queue::default(),
             tab: Tab::Add,
@@ -119,10 +127,13 @@ impl App {
             selection: Selection::default(),
             playlists: Playlists::default(),
             thumbnails: Thumbnails::default(),
-            playback: Playback::default(),
+            playback: Playback::new(settings.volume),
+            settings,
+            settings_file,
             editing: None,
             confirm_remove: false,
             confirm_restore: None,
+            confirm_delete: Vec::new(),
             picker: None,
             searches: 0,
             notice: None,
@@ -172,6 +183,20 @@ impl App {
             self.worker.restore(&connected.device, &backup.dir);
             self.begin(tr!("Restoring…", "복원하는 중…"));
         }
+    }
+
+    fn eject(&mut self) {
+        if let Connection::Connected(connected) = &self.connection {
+            self.worker.eject(&connected.device);
+            self.begin(tr!("Ejecting the iPod…", "아이팟을 꺼내는 중…"));
+        }
+    }
+
+    pub(crate) fn delete_backups(&mut self) {
+        let backups = std::mem::take(&mut self.confirm_delete);
+        let dirs = backups.into_iter().map(|backup| backup.dir).collect();
+        self.worker.delete_backups(dirs);
+        self.begin(tr!("Deleting backups…", "백업을 지우는 중…"));
     }
 
     /// 골라 둔 사진들을 아이팟에 쓴다.
@@ -240,10 +265,71 @@ impl App {
         }
     }
 
-    /// 듣던 곡이면 멈추거나 이어 가고, 다른 곡이면 재생한다.
+    /// 듣던 곡이면 멈추거나 이어 가고, 다른 곡이면 재생한다. 끝나면 지금 보는 목록의 다음 곡을 듣는다.
     pub(crate) fn play(&mut self, track: Track) {
-        if let Some((generation, path)) = self.playback.toggle(track) {
+        let list = self.tracks_in_view();
+        if let Some((generation, path)) = self.playback.toggle(track, list) {
             self.worker.play(generation, path);
+        }
+    }
+
+    /// 지금 보는 목록의 곡들. 보이는 순서다.
+    fn tracks_in_view(&mut self) -> Vec<TrackId> {
+        let ipod = |ids: &[i64]| ids.iter().copied().map(TrackId::Ipod).collect();
+        match self.tab {
+            Tab::Add => {
+                let songs = self.queue.songs().iter();
+                songs.map(|song| TrackId::Queue(song.id)).collect()
+            }
+            Tab::Library => match self.connected().and_then(|c| c.library.as_ref()) {
+                Some(Ok(library)) => {
+                    let shown = self.selection.shown(&library.listing);
+                    ipod(&shown.iter().map(|song| song.id).collect::<Vec<_>>())
+                }
+                _ => Vec::new(),
+            },
+            Tab::Playlists => {
+                let draft = self.playlists.selected_mut();
+                draft.map_or(Vec::new(), |draft| ipod(&draft.songs))
+            }
+            Tab::Backups => Vec::new(),
+        }
+    }
+
+    /// `candidates` 가운데 아직 들을 수 있는 첫 곡을 재생한다.
+    fn play_first(&mut self, ctx: &egui::Context, candidates: Vec<(usize, TrackId)>) {
+        let track = candidates.into_iter().find_map(|(index, id)| {
+            let track = match id {
+                TrackId::Ipod(id) => library_view::track(self, ctx, id),
+                TrackId::Queue(id) => add_view::track(self, id),
+            };
+            Some((index, track?))
+        });
+        if let Some((index, track)) = track
+            && let Some((generation, path)) = self.playback.go_to(index, track)
+        {
+            self.worker.play(generation, path);
+        }
+    }
+
+    fn run_playback(&mut self, ctx: &egui::Context, command: Command) {
+        match command {
+            Command::Load(generation, path) => self.worker.play(generation, path),
+            Command::Next => self.play_first(ctx, self.playback.following()),
+            Command::Previous => {
+                if !self.playback.restart() {
+                    self.play_first(ctx, self.playback.preceding());
+                }
+            }
+        }
+    }
+
+    /// 음량을 바꾸는 손을 떼면 저장한다. 저장하지 못해도 듣는 데는 문제없다.
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        let volume = self.playback.volume();
+        if volume != self.settings.volume && !ctx.input(|input| input.pointer.any_down()) {
+            self.settings.volume = volume;
+            let _ = self.settings_file.save(&self.settings);
         }
     }
 
@@ -252,6 +338,7 @@ impl App {
         self.picker.is_some()
             || self.confirm_remove
             || self.confirm_restore.is_some()
+            || !self.confirm_delete.is_empty()
             || egui::Popup::is_any_open(ctx)
     }
 
@@ -474,8 +561,8 @@ impl App {
                     let count = songs.len();
                     let songs = plural(count, "song");
                     trf!(
-                        "Added {songs}. Eject the iPod in Windows before you unplug it.",
-                        "{count}곡을 넣었습니다. Windows에서 아이팟을 안전하게 제거한 뒤 분리하세요."
+                        "Added {songs}. Eject the iPod before you unplug it.",
+                        "{count}곡을 넣었습니다. 케이블을 뽑기 전에 아이팟을 꺼내세요."
                     )
                 }));
             }
@@ -483,6 +570,25 @@ impl App {
                 self.finish(backup.map(|dir| {
                     let dir = dir.display();
                     trf!("Backed up to {dir}", "백업했습니다: {dir}")
+                }));
+            }
+            Message::Ejected(result) => {
+                self.busy = None;
+                if result.is_ok() {
+                    self.connection = Connection::Disconnected;
+                }
+                self.notify(result.map(|()| {
+                    tr!(
+                        "You can unplug the iPod now.",
+                        "이제 케이블을 뽑아도 됩니다."
+                    )
+                    .into()
+                }));
+            }
+            Message::BackupsDeleted(count) => {
+                self.finish(count.map(|count| {
+                    let backups = plural(count, "backup");
+                    trf!("Deleted {backups}.", "백업 {count}개를 지웠습니다.")
                 }));
             }
             Message::Restored(report) => self.finish(report.map(|report| {
@@ -605,6 +711,7 @@ impl App {
             },
         };
         self.confirm_restore = None;
+        self.confirm_delete.clear();
         self.confirm_remove = false;
         // 잠깐 뽑았다 다시 꽂아도 고르던 사진과 재생목록이 남게 한다.
         if let Connection::Connected(connected) = &self.connection
@@ -740,14 +847,16 @@ impl App {
         }
     }
 
-    fn device_status(&self, ui: &mut egui::Ui) {
+    fn device_status(&mut self, ui: &mut egui::Ui) {
         let colors: &Palette = theme::palette(ui);
+        let mut eject = false;
+        let name = |ui: &mut egui::Ui, color: egui::Color32, title: &str| {
+            let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 4.0, color);
+            ui.add(egui::Label::new(theme::strong(title)).truncate());
+        };
         let status = |ui: &mut egui::Ui, color: egui::Color32, title: &str| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
-                ui.painter().circle_filled(rect.center(), 4.0, color);
-                ui.add(egui::Label::new(theme::strong(title)).truncate());
-            });
+            ui.horizontal(|ui| name(ui, color, title));
         };
         let small = |ui: &mut egui::Ui, text: &str| {
             ui.label(RichText::new(text).small().weak());
@@ -778,7 +887,19 @@ impl App {
                     Some(Err(_)) => colors.error,
                     _ => colors.success,
                 };
-                status(ui, color, &format!("iPod nano  {drive}"));
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                            let label = tr!("Eject iPod", "아이팟 꺼내기");
+                            eject = theme::icon_button(ui, icon::EJECT, label)
+                                .on_hover_text(label)
+                                .clicked();
+                        });
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            name(ui, color, &format!("iPod nano  {drive}"));
+                        });
+                    });
+                });
                 match &connected.library {
                     None => small(ui, tr!("Reading songs…", "곡 목록을 읽는 중…")),
                     Some(Err(_)) => small(
@@ -799,6 +920,9 @@ impl App {
                     }
                 }
             }
+        }
+        if eject {
+            self.eject();
         }
     }
 
@@ -867,6 +991,9 @@ impl eframe::App for App {
         while let Some(message) = self.worker.receive() {
             self.receive(ctx, message);
         }
+        if self.playback.has_just_finished(ctx) {
+            self.play_first(ctx, self.playback.following());
+        }
         self.guard_closing(ctx);
     }
 
@@ -889,9 +1016,10 @@ impl eframe::App for App {
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| self.sidebar(ui));
             });
-        if let Some((generation, path)) = self.playback.show(ui) {
-            self.worker.play(generation, path);
+        if let Some(command) = self.playback.show(ui) {
+            self.run_playback(&ctx, command);
         }
+        self.save_settings(&ctx);
         if self.busy.is_some() || self.notice.is_some() {
             egui::Panel::bottom("footer")
                 .frame(theme::bar_frame(ui))
@@ -905,6 +1033,7 @@ impl eframe::App for App {
         }
         self.show_picker(&ctx);
         backup_view::show_confirmation(self, &ctx);
+        backup_view::show_delete_confirmation(self, &ctx);
         library_view::show_confirmation(self, &ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             drop_hint(&ctx);

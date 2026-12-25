@@ -117,27 +117,48 @@ pub enum State {
     Finished,
 }
 
+/// 재생 막대에서 시킨 일.
+pub enum Command {
+    /// 음악 파일을 준비해 이 번호로 `loaded`를 부른다.
+    Load(u64, PathBuf),
+    /// 다음 곡으로 넘어간다.
+    Next,
+    /// 앞 곡으로 돌아간다.
+    Previous,
+}
+
 pub struct Playback {
     current: Option<(Track, State)>,
     sound: Option<Box<dyn Sound>>,
+    /// 재생을 시작한 목록의 곡들. 그 뒤에 정렬하거나 찾아도 바뀌지 않는다.
+    list: Vec<TrackId>,
+    /// `list`에서 듣는 곡의 자리.
+    index: usize,
     /// 곡을 고를 때마다 늘어난다. 늦게 준비된 다른 곡이 재생되지 않게 한다.
     generation: u64,
     /// 화면의 막대가 가리키는 음량.
     volume: f32,
 }
 
-impl Default for Playback {
-    fn default() -> Self {
+impl Playback {
+    /// 이만큼 듣고 나면 앞 곡으로 돌아가는 대신 처음부터 듣는다.
+    const RESTART_AFTER: Duration = Duration::from_secs(3);
+
+    pub fn new(volume: f32) -> Self {
         Self {
             current: None,
             sound: None,
+            list: Vec::new(),
+            index: 0,
             generation: 0,
-            volume: 0.8,
+            volume,
         }
     }
-}
 
-impl Playback {
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
     pub fn state_of(&self, id: TrackId) -> Option<State> {
         let (track, state) = self.current.as_ref()?;
         (track.id == id).then_some(*state)
@@ -148,13 +169,61 @@ impl Playback {
         self.current.is_some()
     }
 
-    /// 듣던 곡이면 멈추거나 이어 가고, 다른 곡이면 그 곡을 고른다.
+    /// 듣던 곡이면 멈추거나 이어 가고, 다른 곡이면 그 곡을 고른다. `list`는 이어서 들을 곡들이다.
     /// 음악 파일을 준비해야 하면 `loaded`에 넘길 번호와 파일의 위치를 돌려준다.
-    pub fn toggle(&mut self, track: Track) -> Option<(u64, PathBuf)> {
+    pub fn toggle(&mut self, track: Track, list: Vec<TrackId>) -> Option<(u64, PathBuf)> {
         if self.state_of(track.id).is_some() {
             return self.toggle_current();
         }
+        self.index = list.iter().position(|&id| id == track.id).unwrap_or(0);
+        self.list = list;
         self.start(track)
+    }
+
+    /// 다음에 들을 곡들의 (자리, 곡). 가까운 것부터다.
+    pub fn following(&self) -> Vec<(usize, TrackId)> {
+        let list = self.list.iter().copied().enumerate();
+        list.skip(self.index + 1).collect()
+    }
+
+    /// 앞에 있던 곡들의 (자리, 곡). 가까운 것부터다.
+    pub fn preceding(&self) -> Vec<(usize, TrackId)> {
+        let list = self.list.iter().copied().enumerate();
+        let mut list: Vec<_> = list.take(self.index).collect();
+        list.reverse();
+        list
+    }
+
+    /// 목록의 `index`번째 곡인 `track`으로 옮긴다.
+    pub fn go_to(&mut self, index: usize, track: Track) -> Option<(u64, PathBuf)> {
+        self.index = index;
+        self.start(track)
+    }
+
+    /// 듣던 곡을 처음으로 되돌린다. 막 시작한 곡이면 그대로 두고 `false`를 돌려준다.
+    pub fn restart(&mut self) -> bool {
+        match (&self.current, &self.sound) {
+            (Some((_, State::Playing | State::Paused)), Some(sound))
+                if sound.position() > Self::RESTART_AFTER =>
+            {
+                sound.seek(Duration::ZERO);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 듣던 곡이 방금 끝났는지. 창이 가려져 있어도 부른다.
+    pub fn has_just_finished(&mut self, ctx: &egui::Context) -> bool {
+        let Some((_, state @ State::Playing)) = &mut self.current else {
+            return false;
+        };
+        ctx.request_repaint_after(Duration::from_millis(200));
+        let finished = self.sound.as_ref().is_none_or(|sound| sound.is_finished());
+        if finished {
+            *state = State::Finished;
+        }
+        finished
     }
 
     pub fn toggle_current(&mut self) -> Option<(u64, PathBuf)> {
@@ -229,16 +298,7 @@ impl Playback {
     }
 
     /// 듣는 곡이 있으면 화면 아래에 재생 막대를 보여 준다.
-    /// 재생 단추를 눌러 음악 파일을 다시 준비해야 하면 `toggle`처럼 돌려준다.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<(u64, PathBuf)> {
-        if let Some((_, state)) = &mut self.current
-            && *state == State::Playing
-        {
-            if self.sound.as_ref().is_none_or(|sound| sound.is_finished()) {
-                *state = State::Finished;
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(200));
-        }
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Command> {
         let (track, state) = self.current.clone()?;
         Panel::bottom("player")
             .frame(theme::bar_frame(ui))
@@ -246,8 +306,8 @@ impl Playback {
             .inner
     }
 
-    fn bar(&mut self, ui: &mut Ui, track: &Track, state: State) -> Option<(u64, PathBuf)> {
-        let mut load = None;
+    fn bar(&mut self, ui: &mut Ui, track: &Track, state: State) -> Option<Command> {
+        let mut command = None;
         let colors = theme::palette(ui);
         let narrow = ui.available_width() < 700.0;
         ui.horizontal(|ui| {
@@ -266,8 +326,25 @@ impl Playback {
             theme::text(ui, artist, align, &track.artist, 12.5, colors.weak, width);
             response.on_hover_text(format!("{} - {}", track.title, track.artist));
 
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let step = |ui: &mut Ui, enabled: bool, glyph: &str, label: &str| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let button = theme::icon_button(ui, glyph, label);
+                    button.on_hover_text(label).clicked()
+                })
+                .inner
+            };
+            let previous = tr!("Previous song", "이전 곡");
+            if step(ui, true, icon::PREVIOUS, previous) {
+                command = Some(Command::Previous);
+            }
             if play_button(ui, state).clicked() {
-                load = self.toggle_current();
+                let load = self.toggle_current();
+                command = load.map(|(generation, path)| Command::Load(generation, path));
+            }
+            let has_next = self.index + 1 < self.list.len();
+            if step(ui, has_next, icon::NEXT, tr!("Next song", "다음 곡")) {
+                command = Some(Command::Next);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let close = tr!("Stop playing", "재생 끝내기");
@@ -310,7 +387,7 @@ impl Playback {
                 });
             });
         });
-        load
+        command
     }
 }
 

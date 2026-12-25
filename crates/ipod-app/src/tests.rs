@@ -22,6 +22,7 @@ use crate::app::App;
 use crate::covers::tests::{FakeServer, TWO_ALBUMS, apple_album};
 use crate::playback::Sound;
 use crate::queue::{Dropped, sort_dropped};
+use crate::settings::SettingsFile;
 use crate::work::Services;
 
 /// 소리를 내는 대신 시킨 일을 적어 둔다.
@@ -88,6 +89,8 @@ struct Fixture {
     /// 다른 프로그램에서 복사한 그림(PNG).
     clipboard: Arc<Mutex<Option<Vec<u8>>>>,
     speaker: FakeSpeaker,
+    /// 다른 프로그램이 아이팟을 쓰고 있어 꺼낼 수 없는지.
+    in_use: Arc<Mutex<bool>>,
     window: Vec2,
 }
 
@@ -120,6 +123,7 @@ impl Fixture {
             server,
             clipboard: Arc::default(),
             speaker: FakeSpeaker::default(),
+            in_use: Arc::default(),
             window: vec2(1180.0, 760.0),
         }
     }
@@ -128,7 +132,16 @@ impl Fixture {
         let connected = self.connected.clone();
         let clipboard = self.clipboard.clone();
         let speaker = self.speaker.clone();
+        let (ejected, in_use) = (self.connected.clone(), self.in_use.clone());
         let services = Services {
+            eject: Box::new(move |device| {
+                if *in_use.lock().unwrap() {
+                    return Err(ipod_core::Error::InUse);
+                }
+                ejected.lock().unwrap().retain(|other| other != device);
+                Ok(())
+            }),
+            settings: SettingsFile::new(self.temp.path().join("settings.json")),
             find_devices: Box::new(move || Ok(connected.lock().unwrap().clone())),
             backups: BackupStore::new(self.temp.path().join("backups")),
             covers: self.server.search(),
@@ -536,7 +549,7 @@ fn backs_up_and_restores() {
     wait_for(&mut app, "복원했습니다");
     assert!(fixture.songs().is_empty());
     wait(&mut app, "복원 전 백업", |app| {
-        app.query_all_by_label_contains("복원하기 전 20").count() == 1
+        app.query_all_by_label_contains(" 복원").count() == 3
     });
 }
 
@@ -687,7 +700,12 @@ fn removes_songs_and_brings_them_back() {
     click(&mut app, "백업");
     wait_for(&mut app, "지운 2곡의 음악 파일 포함");
     screenshot(&mut app, "12-삭제한-뒤의-백업");
-    app.get_by_label_contains("곡 지우기 전 20").click();
+    let restore = app.query_all_by_label_contains("곡 지우기 전 20");
+    let is_restore = |node: &egui_kittest::Node| {
+        let label = node.accesskit_node().label();
+        label.is_some_and(|label| label.ends_with("복원"))
+    };
+    restore.into_iter().find(is_restore).unwrap().click();
     app.run_steps(3);
     click(&mut app, "되돌리기");
     wait_for(&mut app, "복원했습니다");
@@ -988,13 +1006,17 @@ fn plays_songs() {
     app.step();
     wait_for(&mut app, "일시 정지 C");
     assert_eq!(speaker.heard().songs[1][..], on_ipod("C")[..]);
-    // 끝까지 들으면 멈추고, 다시 누르면 처음부터 듣는다.
+    // 끝까지 들으면 다음 곡으로 넘어간다.
+    speaker.heard().is_finished = true;
+    wait_for(&mut app, "일시 정지 D");
+    assert_eq!(speaker.heard().songs[2][..], on_ipod("D")[..]);
+    // 목록이 끝나면 멈추고, 다시 누르면 처음부터 듣는다.
     speaker.heard().is_finished = true;
     app.run_steps(3);
     assert!(app.query_by_label("일시 정지").is_none());
     key(&mut app, Key::Space);
-    wait_for(&mut app, "일시 정지 C");
-    assert_eq!(speaker.heard().songs.len(), 3);
+    wait_for(&mut app, "일시 정지 D");
+    assert_eq!(speaker.heard().songs.len(), 4);
     click(&mut app, "재생 끝내기");
     assert!(app.query_by_label("재생 위치").is_none());
 
@@ -1004,7 +1026,7 @@ fn plays_songs() {
     wait_for(&mut app, "아이팟에 1곡 넣기");
     click(&mut app, "재생 New");
     wait_for(&mut app, "일시 정지 New");
-    assert_eq!(speaker.heard().songs[3][..], fs::read(&song).unwrap()[..]);
+    assert_eq!(speaker.heard().songs[4][..], fs::read(&song).unwrap()[..]);
 
     // 읽을 수 없으면 까닭을 알린다.
     fs::remove_dir_all(fixture.device.music_dir()).unwrap();
@@ -1012,6 +1034,106 @@ fn plays_songs() {
     click(&mut app, "재생 A");
     wait_for(&mut app, "곡을 재생하지 못했습니다");
     assert!(app.query_by_label("재생 위치").is_none());
+}
+
+#[test]
+fn plays_through_the_list_it_started_from() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let speaker = fixture.speaker.clone();
+    // 찾은 곡만 이어서 듣는다. 듣는 동안 다른 것을 찾아도 순서는 그대로다.
+    app.get_by_label("찾기").focus();
+    app.step();
+    app.get_by_label("찾기").type_text("다른 가수");
+    app.run_steps(3);
+    click(&mut app, "재생 C");
+    wait_for(&mut app, "일시 정지 C");
+    app.state_mut().selection = Default::default();
+    app.run_steps(3);
+    click(&mut app, "다음 곡");
+    wait_for(&mut app, "일시 정지 D");
+    let next = app.get_by_label("다음 곡");
+    assert!(next.accesskit_node().is_disabled(), "목록의 끝");
+
+    // 조금 들었으면 처음으로, 막 시작했으면 앞 곡으로 돌아간다.
+    speaker.heard().position = Duration::from_secs(5);
+    click(&mut app, "이전 곡");
+    assert_eq!(speaker.heard().position, Duration::ZERO);
+    click(&mut app, "이전 곡");
+    wait_for(&mut app, "일시 정지 C");
+    assert_eq!(speaker.heard().songs.len(), 3);
+
+    // 음량은 다음에 켤 때도 그대로다.
+    let quiet = app.get_by_label("음량").rect().center();
+    press(&mut app, quiet);
+    app.run_steps(2);
+    let volume = app.state().playback.volume();
+    assert!((volume - 0.5).abs() < 0.05, "{volume}");
+    assert_eq!(fixture.app().state().playback.volume(), volume);
+
+    // 아이팟을 뽑으면 듣던 곡까지만 듣고 조용히 멈춘다.
+    fixture.connected.lock().unwrap().clear();
+    wait_for(&mut app, "아이팟 나노 6세대를 연결해 주세요");
+    speaker.heard().is_finished = true;
+    app.run_steps(3);
+    assert!(app.query_by_label("일시 정지").is_none());
+    assert_eq!(speaker.heard().songs.len(), 3);
+    assert!(app.query_by_label_contains("재생하지 못했습니다").is_none());
+}
+
+#[test]
+fn ejects_the_ipod() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    screenshot(&mut app, "24-꺼내기");
+    *fixture.in_use.lock().unwrap() = true;
+    click(&mut app, "아이팟 꺼내기");
+    wait_for(&mut app, "다른 프로그램이 아이팟을 쓰고 있습니다");
+    assert!(app.state().connected().is_some());
+    *fixture.in_use.lock().unwrap() = false;
+    click(&mut app, "아이팟 꺼내기");
+    wait_for(&mut app, "이제 케이블을 뽑아도 됩니다");
+    assert!(app.state().connected().is_none());
+    assert!(app.query_by_label("아이팟 꺼내기").is_none());
+    // 다시 꽂으면 이어서 쓴다.
+    thread::sleep(Duration::from_millis(2100));
+    *fixture.connected.lock().unwrap() = vec![fixture.device.clone()];
+    wait_for(&mut app, "아이팟 곡 목록 (4)");
+}
+
+#[test]
+fn deletes_backups() {
+    let fixture = Fixture::new();
+    let backups = fixture.temp.path().join("backups");
+    let create = |name: String| {
+        ipod_core::Backup::create(&fixture.device, &backups.join(name)).unwrap();
+    };
+    for day in 1..=8 {
+        create(format!("2026-01-{day:02}_120000_before-adding"));
+    }
+    let count = || fs::read_dir(&backups).unwrap().count();
+    let mut app = fixture.app();
+    wait_for(&mut app, "남은 공간");
+    click(&mut app, "백업");
+    wait_for(&mut app, "모두 8개");
+    screenshot(&mut app, "25-백업");
+    // 최근 다섯 개와 맨 처음 것만 남는다.
+    click(&mut app, "오래된 백업 정리…");
+    screenshot(&mut app, "26-백업-정리");
+    assert!(app.query_by_label("오래된 백업 2개를 지울까요?").is_some());
+    click(&mut app, "취소");
+    assert_eq!(count(), 8);
+    click(&mut app, "오래된 백업 정리…");
+    click(&mut app, "지우기");
+    wait_for(&mut app, "모두 6개");
+    assert_eq!(count(), 6);
+    assert!(app.query_by_label("오래된 백업 정리…").is_none());
+
+    click(&mut app, "곡 넣기 전 2026년 1월 1일 12:00:00 지우기");
+    screenshot(&mut app, "27-백업-지우기");
+    click(&mut app, "지우기");
+    wait_for(&mut app, "모두 5개");
+    assert!(!backups.join("2026-01-01_120000_before-adding").exists());
 }
 
 /// 화면에 보이는 모든 글자.
@@ -1107,6 +1229,11 @@ fn english_tour() {
     click(&mut app, "Backups");
     wait_for(&mut app, "includes 1 deleted song");
     check(&mut app, "backups");
+    app.get_by_label_contains("Delete Before deleting songs")
+        .click();
+    app.run_steps(3);
+    check(&mut app, "delete a backup");
+    click(&mut app, "Cancel");
     app.get_by_label_contains("Restore Before deleting songs")
         .click();
     app.run_steps(3);
@@ -1114,6 +1241,21 @@ fn english_tour() {
     click(&mut app, "Restore");
     wait_for(&mut app, "Restored.");
     check(&mut app, "restored");
+    for day in 1..=8 {
+        let name = format!("2026-01-{day:02}_120000_before-adding");
+        let folder = fixture.temp.path().join("backups").join(name);
+        ipod_core::Backup::create(&fixture.device, &folder).unwrap();
+    }
+    click(&mut app, "Back up now");
+    wait_for(&mut app, "Delete old backups…");
+    click(&mut app, "Delete old backups…");
+    check(&mut app, "delete old backups");
+    click(&mut app, "Delete");
+    wait_for(&mut app, "Deleted");
+    wait_for(&mut app, "Songs on iPod (3)");
+    click(&mut app, "Eject iPod");
+    wait_for(&mut app, "You can unplug the iPod now.");
+    check(&mut app, "ejected");
 }
 
 #[test]

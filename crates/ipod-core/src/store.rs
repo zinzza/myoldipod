@@ -43,6 +43,9 @@ impl BackupReason {
     }
 }
 
+/// 정리해도 남겨 두는 최근 백업의 수.
+const RECENT_BACKUPS: usize = 5;
+
 #[derive(Debug, Clone)]
 pub struct BackupStore {
     root: PathBuf,
@@ -97,6 +100,33 @@ impl BackupStore {
         }
         backups.sort_by(|a, b| b.dir().cmp(a.dir()));
         Ok(backups)
+    }
+
+    /// `list`가 돌려준 백업마다 정리해도 되는 오래된 백업인지 정한다.
+    ///
+    /// 최근 백업, 이 앱이 기기를 고치기 전의 맨 처음 백업, 직접 만든 백업, 지운 곡의 음악 파일이
+    /// 든 백업은 남긴다. 음악 파일은 다른 백업을 복원할 때도 쓴다.
+    pub fn outdated(backups: &[Backup]) -> Vec<bool> {
+        let oldest = backups.len().saturating_sub(1);
+        let is_outdated = |(index, backup): (usize, &Backup)| {
+            let name = backup.dir().file_name().unwrap_or_default();
+            index >= RECENT_BACKUPS
+                && index != oldest
+                && BackupReason::of(&name.to_string_lossy()) != BackupReason::Manual
+                && backup.song_count() == 0
+        };
+        backups.iter().enumerate().map(is_outdated).collect()
+    }
+
+    /// 백업 하나를 PC에서 완전히 지운다.
+    pub fn delete(&self, backup: Backup) -> Result<(), Error> {
+        let dir = backup.dir();
+        // 지우다 멈춰도 반쯤 남은 백업이 목록에 나오지 않게 이름부터 바꾼다.
+        let mut partial = dir.as_os_str().to_owned();
+        partial.push(".partial");
+        let partial = PathBuf::from(partial);
+        fs::rename(dir, &partial).at(dir)?;
+        fs::remove_dir_all(&partial).at(&partial)
     }
 
     /// 백업을 기기에 되돌린다.

@@ -131,15 +131,18 @@ fn page(app: &mut App, ui: &mut Ui) {
 
 /// 아이팟에 있는 곡을 들어 본다. 음악 파일은 읽기만 한다.
 pub fn play(app: &mut App, ctx: &egui::Context, id: i64) {
-    let Some(connected) = app.connected() else {
-        return;
-    };
+    if let Some(track) = track(app, ctx, id) {
+        app.play(track);
+    }
+}
+
+/// 재생할 곡의 정보. 아이팟에 없으면 `None`.
+pub fn track(app: &mut App, ctx: &egui::Context, id: i64) -> Option<Track> {
+    let connected = app.connected()?;
     let Some(Ok(library)) = &connected.library else {
-        return;
+        return None;
     };
-    let Some(song) = library.listing.songs.iter().find(|song| song.id == id) else {
-        return;
-    };
+    let song = library.listing.songs.iter().find(|song| song.id == id)?;
     let thumbnail = library.listing.thumbnails.get(&id).cloned();
     let mut track = Track {
         id: TrackId::Ipod(id),
@@ -153,7 +156,7 @@ pub fn play(app: &mut App, ctx: &egui::Context, id: i64) {
         Some(art) => Some(art.texture.clone()),
         None => thumbnail.map(|image| app.thumbnails.texture(ctx, &image).clone()),
     };
-    app.play(track);
+    Some(track)
 }
 
 fn cover_bar(app: &mut App, ui: &mut Ui) {

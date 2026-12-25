@@ -42,6 +42,17 @@ fn reason(backup: &BackupInfo) -> &'static str {
     }
 }
 
+fn megabytes(backups: &[BackupInfo]) -> String {
+    let size: u64 = backups.iter().map(|backup| backup.size).sum();
+    format!("{:.0} MB", size as f64 / 1e6)
+}
+
+/// 백업 하나에서 누른 단추.
+enum Action {
+    Restore,
+    Delete,
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let frame = theme::page_frame(ui);
     egui::CentralPanel::default()
@@ -104,13 +115,28 @@ fn page(app: &mut App, ui: &mut Ui) {
         );
         return;
     }
+    ui.horizontal(|ui| {
+        let count = backups.len();
+        let (total, size) = (plural(count, "backup"), megabytes(&backups));
+        ui.label(RichText::new(trf!("{total}, {size}", "모두 {count}개, {size}")).weak());
+        let outdated = backups.iter().filter(|backup| backup.outdated);
+        let outdated: Vec<_> = outdated.cloned().collect();
+        if !outdated.is_empty() {
+            let text = tr!("Delete old backups…", "오래된 백업 정리…");
+            if theme::button_if(ui, idle, icon::DELETE, text).clicked() {
+                app.confirm_delete = outdated;
+            }
+        }
+    });
     ui.add_space(4.0);
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
             for backup in &backups {
-                if card(ui, backup, idle) {
-                    app.confirm_restore = Some(backup.clone());
+                match card(ui, backup, idle) {
+                    Some(Action::Restore) => app.confirm_restore = Some(backup.clone()),
+                    Some(Action::Delete) => app.confirm_delete = vec![backup.clone()],
+                    None => {}
                 }
             }
             let note = tr!(
@@ -121,8 +147,7 @@ fn page(app: &mut App, ui: &mut Ui) {
         });
 }
 
-/// 백업 하나. 복원 단추를 눌렀으면 `true`.
-fn card(ui: &mut Ui, backup: &BackupInfo, idle: bool) -> bool {
+fn card(ui: &mut Ui, backup: &BackupInfo, idle: bool) -> Option<Action> {
     let frame = theme::card_frame(ui).inner_margin(egui::Margin::symmetric(14, 10));
     let card = frame.show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -147,13 +172,24 @@ fn card(ui: &mut Ui, backup: &BackupInfo, idle: bool) -> bool {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(idle, |ui| {
+                    let mut action = None;
                     let restore = theme::button(ui, icon::RESTORE, tr!("Restore…", "복원…"));
                     let (reason, time) = (reason(backup), time(backup));
                     let label = trf!("Restore {reason}, {time}", "{reason} {time} 복원");
                     restore.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, idle, &label)
                     });
-                    restore.clicked()
+                    if restore.clicked() {
+                        action = Some(Action::Restore);
+                    }
+                    let label = trf!("Delete {reason}, {time}", "{reason} {time} 지우기");
+                    if theme::icon_button(ui, icon::DELETE, &label)
+                        .on_hover_text(tr!("Delete this backup", "이 백업 지우기"))
+                        .clicked()
+                    {
+                        action = Some(Action::Delete);
+                    }
+                    action
                 })
                 .inner
             })
@@ -198,6 +234,57 @@ pub fn show_confirmation(app: &mut App, ctx: &egui::Context) {
     }
     if confirmed || cancelled || modal.should_close() {
         app.confirm_restore = None;
+    }
+}
+
+pub fn show_delete_confirmation(app: &mut App, ctx: &egui::Context) {
+    let backups = &app.confirm_delete[..];
+    if backups.is_empty() {
+        return;
+    }
+    let modal = theme::modal(ctx, "confirm-delete-backups").show(ctx, |ui| {
+        ui.set_width(430.0);
+        let size = megabytes(backups);
+        let songs: usize = backups.iter().map(|backup| backup.songs).sum();
+        match backups {
+            [backup] => {
+                ui.heading(tr!("Delete this backup?", "이 백업을 지울까요?"));
+                let name = format!("{}  ·  {}  ·  {size}", reason(backup), time(backup));
+                ui.label(RichText::new(name).color(theme::palette(ui).accent));
+            }
+            _ => {
+                let count = backups.len();
+                ui.heading(trf!(
+                    "Delete {count} old backups?",
+                    "오래된 백업 {count}개를 지울까요?"
+                ));
+                ui.label(trf!("This frees {size}.", "{size}를 비웁니다."));
+                ui.label(tr!(
+                    "The 5 newest backups, the very first one, the ones you made yourself, and the ones with deleted songs are kept.",
+                    "최근 백업 5개, 맨 처음 백업, 직접 만든 백업, 지운 곡이 든 백업은 남겨 둡니다."
+                ));
+            }
+        }
+        if songs > 0 {
+            let color = theme::palette(ui).warning;
+            let files = plural(songs, "deleted song");
+            ui.colored_label(color, trf!(
+                "It holds the music files of {files}. You won't be able to bring them back.",
+                "지운 {songs}곡의 음악 파일이 들어 있습니다. 백업을 지우면 그 곡을 되살릴 수 없습니다."
+            ));
+        }
+        ui.label(tr!(
+            "This can't be undone. Nothing on your iPod changes.",
+            "지운 백업은 되돌릴 수 없습니다. 아이팟은 바뀌지 않습니다."
+        ));
+        let delete = theme::primary_button(tr!("Delete", "지우기"));
+        theme::modal_buttons(ui, delete, tr!("Cancel", "취소"))
+    });
+    let (confirmed, cancelled) = modal.inner;
+    if confirmed {
+        app.delete_backups();
+    } else if cancelled || modal.should_close() {
+        app.confirm_delete.clear();
     }
 }
 

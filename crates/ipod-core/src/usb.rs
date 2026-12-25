@@ -7,6 +7,8 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
+use std::thread;
+use std::time::Duration;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_IDW, CM_Get_Device_Interface_List_SizeW,
@@ -14,13 +16,17 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS, MAX_DEVICE_ID_LEN,
 };
 use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_InstanceId;
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{
+    ERROR_NO_MEDIA_IN_DRIVE, ERROR_NOT_READY, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetLogicalDrives, OPEN_EXISTING,
+    CreateFileW, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetLogicalDrives,
+    OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
+    FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_CHECK_VERIFY2,
+    IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
 };
 
 use crate::{DeviceId, trf};
@@ -35,7 +41,7 @@ pub(crate) struct FoundDevice {
 
 pub(crate) fn find_nano_6g() -> io::Result<Vec<FoundDevice>> {
     let drives: Vec<(char, u32)> = drive_letters()
-        .filter_map(|drive| Some((drive, disk_number(&format!(r"\\.\{drive}:")).ok()?)))
+        .filter_map(|drive| Some((drive, disk_number(&volume_path(drive)).ok()?)))
         .collect();
 
     let mut found = Vec::new();
@@ -44,10 +50,41 @@ pub(crate) fn find_nano_6g() -> io::Result<Vec<FoundDevice>> {
             continue;
         };
         let disk = disk_number(&path)?;
-        let matching = drives.iter().filter(|(_, number)| *number == disk);
+        let matching = drives
+            .iter()
+            .filter(|(drive, number)| *number == disk && has_media(*drive));
         found.extend(matching.map(|&(drive, _)| FoundDevice { drive, id }));
     }
     Ok(found)
+}
+
+/// 드라이브를 안전하게 꺼낸다. 다른 프로그램이 파일을 열어 두었으면 `ResourceBusy`로 실패한다.
+pub(crate) fn eject(drive: char) -> io::Result<()> {
+    const TRIES: u32 = 20;
+    const WAIT: Duration = Duration::from_millis(200);
+    let volume = open(&volume_path(drive), GENERIC_READ | GENERIC_WRITE)?;
+    // 백신이나 탐색기가 잠깐 여는 일이 잦아 몇 번 더 해 본다. 억지로 떼어 내지는 않는다.
+    let mut tries = 1;
+    while control(&volume, FSCTL_LOCK_VOLUME).is_err() {
+        if tries == TRIES {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        tries += 1;
+        thread::sleep(WAIT);
+    }
+    control(&volume, FSCTL_DISMOUNT_VOLUME)?;
+    control(&volume, IOCTL_STORAGE_EJECT_MEDIA)
+}
+
+/// 꺼낸 아이팟은 케이블이 꽂혀 있는 동안 내용이 없는 드라이브로 남는다.
+fn has_media(drive: char) -> bool {
+    let checked = open(&volume_path(drive), FILE_READ_ATTRIBUTES)
+        .and_then(|volume| control(&volume, IOCTL_STORAGE_CHECK_VERIFY2));
+    let is_empty = |error: io::Error| {
+        let empty = [ERROR_NOT_READY, ERROR_NO_MEDIA_IN_DRIVE].map(|code| Some(code as i32));
+        empty.contains(&error.raw_os_error())
+    };
+    !checked.is_err_and(is_empty)
 }
 
 /// 나노 6세대의 USB 장치 이름이면 그 일련번호를 기기 ID로 바꾼다.
@@ -146,14 +183,16 @@ fn disk_interface_paths() -> io::Result<Vec<String>> {
         .collect())
 }
 
-/// 볼륨이나 디스크 경로가 몇 번 물리 디스크에 있는지 알아낸다.
-fn disk_number(path: &str) -> io::Result<u32> {
+fn volume_path(drive: char) -> String {
+    format!(r"\\.\{drive}:")
+}
+
+fn open(path: &str, access: u32) -> io::Result<OwnedHandle> {
     let path = wide(path);
-    // 접근 권한 0: 장치 속성만 조회하고 내용은 읽거나 쓰지 못한다.
     let handle = unsafe {
         CreateFileW(
             path.as_ptr(),
-            0,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             ptr::null(),
             OPEN_EXISTING,
@@ -164,8 +203,34 @@ fn disk_number(path: &str) -> io::Result<u32> {
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
 
+/// 주고받을 자료가 없는 명령을 볼륨에 보낸다.
+fn control(volume: &OwnedHandle, code: u32) -> io::Result<()> {
+    let mut returned = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            code,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            0,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    };
+    match ok {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// 볼륨이나 디스크 경로가 몇 번 물리 디스크에 있는지 알아낸다.
+fn disk_number(path: &str) -> io::Result<u32> {
+    // 접근 권한 0: 장치 속성만 조회하고 내용은 읽거나 쓰지 못한다.
+    let handle = open(path, 0)?;
     let mut number = STORAGE_DEVICE_NUMBER::default();
     let mut returned = 0;
     let ok = unsafe {
@@ -228,6 +293,11 @@ mod tests {
             "HTREE\\ROOT\\0",
         ];
         assert_eq!(find(&others), None);
+    }
+
+    #[test]
+    fn sees_the_system_drive_as_ready() {
+        assert!(has_media('C'));
     }
 
     #[test]

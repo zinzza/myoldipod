@@ -17,14 +17,19 @@ use crate::app::CoverTarget;
 use crate::covers::{Album, CoverSearch, ImageSize, SearchError, Source};
 use crate::playback::Sound;
 use crate::queue::{ReadSong, ReadySong, SongReader};
+use crate::settings::SettingsFile;
 
 const DEVICE_POLL: Duration = Duration::from_secs(2);
 
 pub type Speaker = dyn Fn(Vec<u8>) -> Result<Box<dyn Sound>, String> + Send + Sync;
 
+pub type Eject = dyn Fn(&Device) -> Result<(), Error> + Send + Sync;
+
 /// 앱이 바깥 세상과 만나는 곳. 테스트에서는 가짜로 바꾼다.
 pub struct Services {
     pub find_devices: Box<dyn Fn() -> Result<Vec<Device>, Error> + Send>,
+    pub eject: Box<Eject>,
+    pub settings: SettingsFile,
     pub backups: BackupStore,
     pub covers: CoverSearch,
     /// 다른 프로그램에서 복사한 그림.
@@ -43,6 +48,9 @@ pub enum Message {
     Progress(String, Option<f32>),
     Added(Result<Vec<u64>, String>),
     BackedUp(Result<PathBuf, String>),
+    Ejected(Result<(), String>),
+    /// 지운 백업 수.
+    BackupsDeleted(Result<usize, String>),
     Restored(Result<RestoreReport, String>),
     /// 사진을 넣은 곡 수.
     CoversWritten(Result<usize, String>),
@@ -79,6 +87,8 @@ pub struct BackupInfo {
     pub size: u64,
     /// 음악 파일이 담긴 곡 수.
     pub songs: usize,
+    /// 정리해도 되는 오래된 백업인지.
+    pub outdated: bool,
 }
 
 impl BackupInfo {
@@ -111,10 +121,11 @@ pub struct Worker {
     covers: Arc<CoverSearch>,
     clipboard: Arc<dyn Fn() -> Option<Cover> + Send + Sync>,
     speaker: Arc<Speaker>,
+    eject: Arc<Eject>,
 }
 
 impl Worker {
-    pub fn start(ctx: &egui::Context, services: Services) -> Self {
+    pub fn start(ctx: &egui::Context, services: Services) -> (Self, SettingsFile) {
         let (sender, inbox) = mpsc::channel();
         let outbox = Outbox {
             sender,
@@ -122,14 +133,16 @@ impl Worker {
         };
         let polling = outbox.clone();
         thread::spawn(move || watch_devices(&*services.find_devices, &polling));
-        Self {
+        let worker = Self {
             outbox,
             inbox,
             backups: services.backups,
             covers: Arc::new(services.covers),
             clipboard: services.clipboard.into(),
             speaker: services.speaker.into(),
-        }
+            eject: services.eject.into(),
+        };
+        (worker, services.settings)
     }
 
     pub fn receive(&self) -> Option<Message> {
@@ -153,14 +166,18 @@ impl Worker {
         let device = device.clone();
         let store = self.backups.clone();
         self.spawn(move |outbox| {
-            let info = |backup: Backup| BackupInfo {
+            let info = |(backup, outdated): (&Backup, bool)| BackupInfo {
                 dir: backup.dir().to_owned(),
                 size: backup.total_size(),
                 songs: backup.song_count(),
+                outdated,
             };
             let backups = store
                 .list(&device)
-                .map(|backups| backups.into_iter().map(info).collect())
+                .map(|backups| {
+                    let outdated = BackupStore::outdated(&backups);
+                    backups.iter().zip(outdated).map(info).collect()
+                })
                 .map_err(|error| error.to_string());
             outbox.send(Message::Backups(device, backups));
         });
@@ -284,6 +301,28 @@ impl Worker {
                 .map(|backup| backup.dir().to_owned())
                 .map_err(|error| error.to_string());
             outbox.send(Message::BackedUp(backup));
+        });
+    }
+
+    pub fn eject(&self, device: &Device) {
+        let device = device.clone();
+        let eject = self.eject.clone();
+        self.spawn(move |outbox| {
+            let result = eject(&device).map_err(|error| error.to_string());
+            outbox.send(Message::Ejected(result));
+        });
+    }
+
+    pub fn delete_backups(&self, dirs: Vec<PathBuf>) {
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let delete = |dir: &PathBuf| store.delete(Backup::open(dir)?);
+            let result = dirs.iter().try_for_each(delete);
+            outbox.send(Message::BackupsDeleted(
+                result
+                    .map(|()| dirs.len())
+                    .map_err(|error| error.to_string()),
+            ));
         });
     }
 

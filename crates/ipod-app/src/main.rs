@@ -15,6 +15,7 @@ mod playlist_view;
 mod playlists;
 mod queue;
 mod selection;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -35,12 +36,15 @@ fn copied_image() -> Option<Cover> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     Language::of_system().apply();
+    let backups = BackupStore::in_home().ok_or(tr!(
+        "The user folder was not found",
+        "사용자 폴더를 찾지 못했습니다"
+    ))?;
     let services = work::Services {
+        settings: settings::SettingsFile::new(backups.root().with_file_name("settings.json")),
         find_devices: Box::new(Device::find_all),
-        backups: BackupStore::in_home().ok_or(tr!(
-            "The user folder was not found",
-            "사용자 폴더를 찾지 못했습니다"
-        ))?,
+        eject: Box::new(Device::eject),
+        backups,
         covers: covers::CoverSearch::online(),
         clipboard: Box::new(copied_image),
         speaker: Box::new(playback::play_on_speaker),

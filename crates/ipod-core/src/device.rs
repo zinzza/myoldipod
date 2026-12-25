@@ -31,6 +31,17 @@ impl Device {
             .collect())
     }
 
+    /// 케이블을 뽑아도 되게 아이팟을 Windows에서 떼어 낸다.
+    #[cfg(windows)]
+    pub fn eject(&self) -> Result<(), Error> {
+        let drive = self.root.to_str().and_then(|root| root.chars().next());
+        let drive = drive.ok_or_else(|| Error::Usb(std::io::ErrorKind::NotFound.into()))?;
+        crate::usb::eject(drive).map_err(|error| match error.kind() {
+            std::io::ErrorKind::ResourceBusy => Error::InUse,
+            _ => Error::Usb(error),
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

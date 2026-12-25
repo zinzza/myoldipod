@@ -234,17 +234,22 @@ fn list(app: &mut App, ui: &mut Ui) {
 
 /// 담아 둔 곡을 PC에 있는 파일로 들어 본다.
 pub fn play(app: &mut App, id: u64) {
-    if let Some(song) = app.queue.get(id) {
-        let track = Track {
-            id: TrackId::Queue(id),
-            title: title_of(song),
-            artist: song.fields.artist.clone(),
-            duration: Duration::from_millis(song.duration_ms()),
-            cover: song.art.as_ref().map(|art| art.texture.clone()),
-            path: song.path().to_owned(),
-        };
+    if let Some(track) = track(app, id) {
         app.play(track);
     }
+}
+
+/// 재생할 곡의 정보. 목록에서 뺐으면 `None`.
+pub fn track(app: &App, id: u64) -> Option<Track> {
+    let song = app.queue.get(id)?;
+    Some(Track {
+        id: TrackId::Queue(id),
+        title: title_of(song),
+        artist: song.fields.artist.clone(),
+        duration: Duration::from_millis(song.duration_ms()),
+        cover: song.art.as_ref().map(|art| art.texture.clone()),
+        path: song.path().to_owned(),
+    })
 }
 
 fn title_of(song: &QueuedSong) -> String {
