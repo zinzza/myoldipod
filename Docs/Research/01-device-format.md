@@ -58,7 +58,24 @@
 
 정렬 번호(`*_order`)는 이름마다 100씩 띄어 적고(`genre_map`만 1씩), 같은 이름은 같은 번호를 쓴다. "알 수 없음"은 기준 표에서 4294967295, `item`에서는 마지막 이름의 다음 번호다. 이름의 순서는 `crates/ipod-core/src/sort.rs`에 적었다.
 
+## 사진 바꾸기
+
+- 새 번호의 사진을 더하고 곡이 그 번호를 가리키게 한다. 쓰는 곡이 없어진 사진은 `ArtworkDB`에서 지운다.
+- `.ithmb`에서는 지운 자리를 비워 두고, 다음 사진을 그 자리에 쓴다.
+
+## 곡 삭제
+
+- 곡 추가에서 적은 모든 표에서 지우고, 곡이 하나도 남지 않은 앨범·아티스트·장르도 지운다. iTunes가 남긴 이름 없는 행은 둔다.
+- **확인** — 실제 기기의 정렬 번호와 `physical_order`에는 빈 번호가 없다. 지운 뒤에 다시 촘촘하게 적는다.
+- **추정** — `iTunesCDB`에는 지운 곡이 남는다. 곡 추가처럼 기기가 SQLite DB만 본다면 문제없다.
+
+## 재생목록
+
+- **확인** — `container`가 목록, `item_to_container`가 순서, `Dynamic.container_ui`가 재생 설정이다. `db_info.primary_container_pid`는 전체 곡 목록이며 `name_order`가 100이고, 나머지는 이름 순서로 200부터다. 숨긴 목록은 `is_hidden`이 1이다.
+- **추정** — `container_ui`에 행이 없으면 기기에 보이지 않고, `play_order` 1이 직접 정한 순서다. 나노 5세대용 공개 구현들을 따른 것이다.
+
 ## 참고
 
 - [dstaley/hashab](https://github.com/dstaley/hashab) — HashAB의 C 구현(The Unlicense)
+- [reupen/ipod_manager](https://github.com/reupen/ipod_manager), [dstaley/clickwheel](https://github.com/dstaley/clickwheel) — 재생목록의 `container_ui` 값
 - [buldiei/ipodsync](https://github.com/buldiei/ipodsync) — 나노 6·7세대용 Python 도구(MIT). 7세대에서만 확인됐고 앨범 사진 형식이 다르다

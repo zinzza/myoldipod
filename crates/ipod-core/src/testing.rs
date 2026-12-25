@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use lofty::config::WriteOptions;
+use lofty::picture::{MimeType, Picture};
 use lofty::tag::{Accessor, Tag, TagExt, TagType};
 use rusqlite::Connection;
 
@@ -77,6 +78,15 @@ pub fn write_mp3(path: &Path, title: &str, artist: &str, album: &str) {
         tag.set_title(title.to_owned());
         tag.set_artist(artist.to_owned());
         tag.set_album(album.to_owned());
+    });
+}
+
+/// 앨범 사진(PNG)이 안에 들어 있는 소리 없는 MP3를 만든다.
+pub fn write_mp3_with_cover(path: &Path, title: &str, png: &[u8]) {
+    write_tagged_mp3(path, |tag| {
+        tag.set_title(title.to_owned());
+        let picture = Picture::unchecked(png.to_vec()).mime_type(MimeType::Png);
+        tag.push_picture(picture.build());
     });
 }
 

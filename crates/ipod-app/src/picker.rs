@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, RichText, Sense, Vec2, vec2};
 
+use crate::app::CoverTarget;
 use crate::covers::Album;
 use crate::queue::Art;
 use crate::theme;
@@ -11,7 +12,7 @@ const PREVIEW: f32 = 260.0;
 
 pub struct CoverPicker {
     /// 이 표지를 쓸 곡들.
-    pub songs: Vec<u64>,
+    pub target: CoverTarget,
     pub artist: String,
     pub album: String,
     /// 검색할 때마다 늘어난다. 지난 검색의 결과가 늦게 와도 섞이지 않게 한다.
@@ -54,9 +55,9 @@ pub enum Action {
 }
 
 impl CoverPicker {
-    pub fn new(songs: Vec<u64>, artist: String, album: String) -> Self {
+    pub fn new(target: CoverTarget, artist: String, album: String) -> Self {
         Self {
-            songs,
+            target,
             artist,
             album,
             generation: 0,
@@ -115,7 +116,7 @@ impl CoverPicker {
             ui.set_width((size.x - 80.0).min(880.0));
             ui.heading("표지 고르기");
             ui.label(
-                RichText::new(format!("고른 표지는 {}곡에 쓰입니다.", self.songs.len())).weak(),
+                RichText::new(format!("고른 표지는 {}곡에 쓰입니다.", self.target.len())).weak(),
             );
             ui.add_space(6.0);
             self.search_bar(ui, &mut action);

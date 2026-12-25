@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, DroppedFile, vec2};
+use eframe::egui::{self, DroppedFile, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use ipod_core::{BackupStore, Device, SongEntry, list_songs, testing};
+use ipod_core::{
+    BackupStore, Device, Mp3, Playlist, SongEntry, SongToAdd, add_songs, list_songs, testing,
+};
 use tempfile::TempDir;
 
 use crate::app::App;
@@ -26,6 +28,7 @@ struct Fixture {
     /// 지금 연결된 기기들.
     connected: Arc<Mutex<Vec<Device>>>,
     server: FakeServer,
+    window: Vec2,
 }
 
 impl Fixture {
@@ -45,6 +48,7 @@ impl Fixture {
             device,
             temp,
             server,
+            window: vec2(1080.0, 720.0),
         }
     }
 
@@ -56,7 +60,7 @@ impl Fixture {
             covers: self.server.search(),
         };
         Harness::builder()
-            .with_size(vec2(1080.0, 720.0))
+            .with_size(self.window)
             .build_eframe(|creation| App::new(&creation.egui_ctx, services))
     }
 
@@ -104,7 +108,10 @@ fn drop_files(app: &mut Harness<App>, paths: &[&Path]) {
 fn wait(app: &mut Harness<App>, what: &str, condition: impl Fn(&Harness<App>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !condition(app) {
-        assert!(Instant::now() < deadline, "기다려도 오지 않았다: {what}");
+        if Instant::now() > deadline {
+            screenshot(app, "기다리다-멈춘-화면");
+            panic!("기다려도 오지 않았다: {what}");
+        }
         thread::sleep(Duration::from_millis(5));
         app.step();
     }
@@ -338,6 +345,225 @@ fn backs_up_and_restores() {
     });
 }
 
+/// 곡들이 이미 들어 있는 아이팟으로 곡 목록 화면을 연다. 사진은 없다.
+fn library_app(fixture: &Fixture, songs: &[(&str, &str, &str)]) -> Harness<'static, App> {
+    let mp3s: Vec<Mp3> = songs
+        .iter()
+        .enumerate()
+        .map(|(i, (title, artist, album))| {
+            let path = fixture.mp3(&format!("ipod/{i}.mp3"), title, artist, album);
+            Mp3::read(&path).unwrap()
+        })
+        .collect();
+    let songs: Vec<_> = mp3s
+        .iter()
+        .map(|mp3| SongToAdd { mp3, cover: None })
+        .collect();
+    let backup = fixture.temp.path().join("setup");
+    add_songs(&fixture.device, &songs, &backup, |_| {}).unwrap();
+
+    let mut app = fixture.app();
+    let tab = format!("아이팟 곡 목록 ({})", songs.len());
+    wait_for(&mut app, &tab);
+    click(&mut app, &tab);
+    app
+}
+
+const SONGS: [(&str, &str, &str); 4] = [
+    ("A", "가수", "앨범"),
+    ("B", "가수", "앨범"),
+    ("C", "다른 가수", "다른 앨범"),
+    ("D", "다른 가수", "앨범"),
+];
+
+#[test]
+fn fills_covers_of_songs_on_the_ipod() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    assert!(
+        app.query_by_label("모두 4곡, 0.0GB. 사진 없는 곡 4곡")
+            .is_some()
+    );
+
+    click(&mut app, "A 고르기");
+    click(&mut app, "같은 앨범 고르기");
+    assert!(
+        app.query_by_label("2곡 고름").is_some(),
+        "아티스트가 다르면 뺀다"
+    );
+    click(&mut app, "표지 검색");
+    wait_enabled(&mut app, "DJ & DOC - First");
+    click(&mut app, "DJ & DOC - First");
+    wait_enabled(&mut app, "이 표지 쓰기");
+    click(&mut app, "이 표지 쓰기");
+    assert!(app.query_by_label("A 새 사진").is_some());
+    assert!(!fixture.songs()[0].has_artwork, "아직 쓰지 않았다");
+
+    // 그림을 창에 놓으면 고른 곡의 표지가 된다.
+    click(&mut app, "모두 고르기");
+    click(&mut app, "모두 고르기");
+    click(&mut app, "C 고르기");
+    let cover = fixture.temp.path().join("cover.png");
+    fs::write(&cover, image([1, 2, 3])).unwrap();
+    drop_files(&mut app, &[&cover]);
+    wait_for(&mut app, "3곡의 사진을 아이팟에 쓰기");
+    screenshot(&mut app, "10-사진-채우기");
+    click(&mut app, "사진 없는 곡만");
+    assert!(app.query_by_label("D").is_some());
+    assert!(app.query_by_label("C").is_none());
+
+    click(&mut app, "3곡의 사진을 아이팟에 쓰기");
+    wait_for(&mut app, "3곡에 앨범 사진을 넣었습니다");
+    let artwork: Vec<_> = fixture
+        .songs()
+        .iter()
+        .map(|song| song.has_artwork)
+        .collect();
+    assert_eq!(artwork, [true, true, true, false]);
+    wait_for(&mut app, "사진 없는 곡 1곡");
+    assert!(app.query_by_label_contains("아이팟에 쓰기").is_none());
+}
+
+#[test]
+fn finds_covers_inside_music_files() {
+    let fixture = Fixture::new();
+    let plain = fixture.mp3("plain.mp3", "Plain", "가수", "앨범");
+    let with_cover = fixture.temp.path().join("cover.mp3");
+    testing::write_mp3_with_cover(&with_cover, "Covered", &image([9, 200, 9]));
+    let mp3s = [plain, with_cover].map(|path| Mp3::read(&path).unwrap());
+    let songs = [0, 1].map(|i| SongToAdd {
+        mp3: &mp3s[i],
+        cover: None,
+    });
+    let backup = fixture.temp.path().join("setup");
+    add_songs(&fixture.device, &songs, &backup, |_| {}).unwrap();
+    let mut app = fixture.app();
+    wait_for(&mut app, "아이팟 곡 목록 (2)");
+    click(&mut app, "아이팟 곡 목록 (2)");
+    click(&mut app, "MP3 안의 사진 찾기");
+    wait_for(&mut app, "1곡의 사진을 찾았습니다");
+    assert!(app.query_by_label("Covered 새 사진").is_some());
+    click(&mut app, "1곡의 사진을 아이팟에 쓰기");
+    wait_for(&mut app, "1곡에 앨범 사진을 넣었습니다");
+    let artwork: Vec<_> = fixture
+        .songs()
+        .iter()
+        .map(|song| song.has_artwork)
+        .collect();
+    assert_eq!(artwork, [true, false]);
+}
+
+#[test]
+fn removes_songs_and_brings_them_back() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let original = fixture.songs();
+    // 줄을 누르고, Shift를 눌러 이어서 고른다.
+    click(&mut app, "B");
+    app.get_by_label("D")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    app.run_steps(3);
+    assert!(app.query_by_label("3곡 고름").is_some());
+    app.get_by_label("C")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    app.run_steps(3);
+    assert!(app.query_by_label("2곡 고름").is_some());
+
+    click(&mut app, "삭제…");
+    assert!(app.query_by_label("아이팟에서 2곡을 지울까요?").is_some());
+    screenshot(&mut app, "11-삭제-확인");
+    click(&mut app, "취소");
+    assert_eq!(fixture.songs(), original);
+    app.key_press(egui::Key::Delete);
+    app.run_steps(3);
+    click(&mut app, "지우기");
+    wait_for(&mut app, "2곡을 지웠습니다");
+    wait_for(&mut app, "아이팟 곡 목록 (2)");
+    let titles: Vec<_> = fixture.songs().into_iter().map(|song| song.title).collect();
+    assert_eq!(titles, ["A", "C"]);
+    assert!(app.query_by_label_contains("곡 고름").is_none());
+
+    click(&mut app, "백업");
+    wait_for(&mut app, "지운 2곡의 음악 파일 포함");
+    screenshot(&mut app, "12-삭제한-뒤의-백업");
+    app.get_by_label_contains("_삭제전 복원").click();
+    app.run_steps(3);
+    click(&mut app, "되돌리기");
+    wait_for(&mut app, "복원했습니다");
+    assert_eq!(fixture.songs(), original, "음악 파일도 돌아온다");
+}
+
+#[test]
+fn makes_and_edits_a_playlist() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let playlists = || {
+        let listing = list_songs(&fixture.device).unwrap();
+        let title = |id: &i64| {
+            let song = listing.songs.iter().find(|song| song.id == *id);
+            song.unwrap().title.clone()
+        };
+        let read = |list: &Playlist| (list.name.clone(), list.songs.iter().map(title).collect());
+        listing
+            .playlists
+            .iter()
+            .map(read)
+            .collect::<Vec<(_, Vec<_>)>>()
+    };
+    for title in ["C 고르기", "A 고르기", "B 고르기"] {
+        click(&mut app, title);
+    }
+    click(&mut app, "재생목록에 넣기");
+    click(&mut app, "새 재생목록에 넣기");
+    wait_for(&mut app, "‘새 재생목록’에 3곡을 담았습니다");
+    assert!(playlists().is_empty(), "저장하기 전에는 쓰지 않는다");
+
+    click(&mut app, "재생목록");
+    app.get_by_label("이름").focus();
+    app.step();
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.step();
+    app.get_by_label("이름").type_text("산책");
+    app.run_steps(3);
+    click(&mut app, "C 위로");
+    click(&mut app, "A 빼기");
+    screenshot(&mut app, "13-재생목록");
+    click(&mut app, "아이팟에 저장");
+    wait_for(&mut app, "재생목록을 아이팟에 저장했습니다");
+    assert_eq!(playlists(), [("산책".into(), vec!["C".into(), "B".into()])]);
+    wait(&mut app, "다시 읽기", |app| {
+        !app.state().playlists.is_outdated()
+    });
+    assert!(app.query_by_label("아이팟에 저장").is_none());
+
+    // 끌어서 순서를 바꾼다.
+    let from = app.get_by_label("B 위로").rect().center() - vec2(300.0, 0.0);
+    let to = app.get_by_label("C 위로").rect().center_top() - vec2(300.0, 0.0);
+    app.drag_at(from);
+    app.run_steps(2);
+    app.hover_at(to);
+    app.run_steps(2);
+    app.drop_at(to);
+    app.run_steps(3);
+    click(&mut app, "아이팟에 저장");
+    wait(&mut app, "순서 저장", |app| {
+        app.state().busy.is_none() && !app.state().playlists.has_changes()
+    });
+    assert_eq!(playlists(), [("산책".into(), vec!["B".into(), "C".into()])]);
+
+    wait(&mut app, "다시 읽기", |app| {
+        !app.state().playlists.is_outdated()
+    });
+    click(&mut app, "재생목록 삭제");
+    assert_eq!(playlists().len(), 1);
+    click(&mut app, "변경 취소");
+    assert!(app.query_by_label("산책 (2)").is_some());
+    click(&mut app, "재생목록 삭제");
+    click(&mut app, "아이팟에 저장");
+    wait(&mut app, "삭제 저장", |app| app.state().busy.is_none());
+    assert!(playlists().is_empty());
+}
+
 /// 실제 기기 백업의 사본과 실제 음악 폴더로 움직여 본다. 사본에만 쓴다.
 ///
 /// `MYOLDIPOD_BACKUP`에 백업 폴더, `MYOLDIPOD_MUSIC`에 음악 폴더를 적는다.
@@ -384,6 +610,73 @@ fn handles_a_real_library() {
     wait_for(&mut app, "곡을 넣었습니다");
     println!("넣는 데 {:?}", started.elapsed());
     assert!(fixture.songs().len() > before);
+}
+
+/// 실제 기기 백업의 사본에서 사진을 채우고, 재생목록을 만들고, 곡을 지운다. 가장 작은 창으로 본다.
+#[test]
+#[ignore = "실제 아이팟의 백업이 필요하다"]
+fn edits_a_real_library() {
+    let backup = PathBuf::from(std::env::var_os("MYOLDIPOD_BACKUP").expect("MYOLDIPOD_BACKUP"));
+    let mut fixture = Fixture::new();
+    let root = fixture.temp.path().join("real");
+    fixture.device = testing::nano_from_backup(&backup, &root);
+    fixture.window = vec2(820.0, 560.0);
+    *fixture.connected.lock().unwrap() = vec![fixture.device.clone()];
+    let before = fixture.songs();
+    let mut app = fixture.app();
+    wait_for(&mut app, "남은 공간");
+    click(&mut app, &format!("아이팟 곡 목록 ({})", before.len()));
+    click(&mut app, "사진 없는 곡만");
+    click(&mut app, "모두 고르기");
+    let cover = fixture.temp.path().join("cover.png");
+    fs::write(&cover, image([30, 120, 200])).unwrap();
+    drop_files(&mut app, &[&cover]);
+    wait_for(&mut app, "의 사진을 아이팟에 쓰기");
+    click(&mut app, "사진 없는 곡만");
+    screenshot(&mut app, "14-실제-사진-채우기");
+    let started = Instant::now();
+    app.get_by_label_contains("의 사진을 아이팟에 쓰기").click();
+    wait_for(&mut app, "앨범 사진을 넣었습니다");
+    println!("사진을 쓰는 데 {:?}", started.elapsed());
+    assert!(fixture.songs().iter().all(|song| song.has_artwork));
+
+    wait_for(&mut app, "사진 없는 곡 0곡");
+    click(&mut app, "재생목록에 넣기");
+    click(&mut app, "새 재생목록에 넣기");
+    click(&mut app, "재생목록");
+    screenshot(&mut app, "15-실제-재생목록");
+    // 마지막 곡까지 내려갈 수 있다.
+    let last = before.iter().rfind(|song| !song.has_artwork).unwrap();
+    for _ in 0..3 {
+        app.hover_at(egui::pos2(500.0, 300.0));
+        app.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Page,
+            delta: vec2(0.0, -100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        app.run_steps(30);
+    }
+    screenshot(&mut app, "17-실제-재생목록-끝");
+    let last = format!("{} 빼기", last.title);
+    let last_row = app.get_by_label(&last);
+    assert!(last_row.rect().bottom() < 560.0 - 100.0);
+    click(&mut app, "아이팟에 저장");
+    wait_for(&mut app, "재생목록을 아이팟에 저장했습니다");
+    wait(&mut app, "다시 읽기", |app| {
+        !app.state().playlists.is_outdated()
+    });
+
+    click(&mut app, &format!("아이팟 곡 목록 ({})", before.len()));
+    click(&mut app, "삭제…");
+    screenshot(&mut app, "16-실제-삭제");
+    let started = Instant::now();
+    click(&mut app, "지우기");
+    wait_for(&mut app, "지웠습니다");
+    println!("지우는 데 {:?}", started.elapsed());
+    let kept: Vec<_> = before.into_iter().filter(|song| song.has_artwork).collect();
+    assert_eq!(fixture.songs(), kept, "원래 사진이 있던 곡만 남는다");
 }
 
 #[test]

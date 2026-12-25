@@ -141,7 +141,9 @@ fn rejects_backup_of_another_device() {
 #[test]
 fn rejects_manifest_paths_outside_the_backed_up_folders() {
     for path in [
-        SONG,
+        "iPod_Control/Music/F00/../../Device/SysInfo",
+        "iPod_Control/Music/Other/ABCD.mp3",
+        "iPod_Control/Device/SysInfo",
         "iPod_Control/iTunes/../../outside",
         "C:/outside",
         "iPod_Control/iTunesOther/file",

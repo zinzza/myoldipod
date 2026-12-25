@@ -1,7 +1,8 @@
-//! 앨범 사진을 기기 형식으로 바꾸고 `ArtworkDB`에 덧붙인다.
+//! 앨범 사진을 기기 형식으로 바꾸고 `ArtworkDB`를 고친다.
 //!
 //! 형식은 `Docs/Research/01-device-format.md`에 정리했다. 모든 수는 리틀 엔디언이다.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use image::imageops::{self, FilterType};
@@ -113,15 +114,6 @@ impl ThumbnailFormat {
     }
 }
 
-/// `.ithmb` 파일 끝에 덧붙일 사진.
-#[derive(Debug)]
-pub(crate) struct Thumbnail {
-    pub file_name: String,
-    /// 덧붙일 위치. 파일의 지금 크기와 같아야 한다.
-    pub offset: u32,
-    pub pixels: Vec<u8>,
-}
-
 /// 덧붙일 앨범 사진 하나. 여러 곡이 함께 쓸 수 있다.
 pub(crate) struct NewImage<'a> {
     pub cover: &'a Cover,
@@ -130,83 +122,140 @@ pub(crate) struct NewImage<'a> {
     pub song_count: u32,
 }
 
-/// 앨범 사진들을 덧붙인 결과.
-#[derive(Debug)]
-pub(crate) struct Appended {
-    /// 넘겨받은 사진과 같은 순서.
-    pub image_ids: Vec<u32>,
-    pub database: Vec<u8>,
-    pub thumbnails: Vec<Thumbnail>,
+/// 이미 있는 사진의 바뀐 쓰임.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImageUse {
+    pub image: u32,
+    /// 이 사진을 쓰는 곡 가운데 하나.
+    pub song: i64,
+    /// 0이면 사진을 지운다.
+    pub song_count: u32,
 }
 
-/// 사진들을 덧붙인 새 `ArtworkDB`를 만든다.
+#[derive(Debug)]
+pub(crate) struct Updated {
+    /// 더한 사진의 번호. 넘겨받은 순서와 같다.
+    pub image_ids: Vec<u32>,
+    pub database: Vec<u8>,
+    /// 바뀐 `.ithmb` 파일의 이름과 전체 내용.
+    pub thumbnails: Vec<(String, Vec<u8>)>,
+}
+
+/// 기존 사진의 쓰임을 고치고 새 사진을 더한 `ArtworkDB`와 `.ithmb` 파일을 만든다.
 ///
-/// `file_size`는 `.ithmb` 파일의 지금 크기를 알려 준다. 기존 사진과 항목은 그대로 둔다.
-pub(crate) fn append(
+/// `read_file`은 `.ithmb` 파일의 지금 내용을 준다. 새 사진은 아무도 쓰지 않는 칸부터 채운다.
+pub(crate) fn update(
     database: &[u8],
-    images: &[NewImage],
-    mut file_size: impl FnMut(&str) -> Result<u64, Error>,
-) -> Result<Appended, Error> {
+    added: &[NewImage],
+    uses: &[ImageUse],
+    mut read_file: impl FnMut(&str) -> Result<Vec<u8>, Error>,
+) -> Result<Updated, Error> {
     let layout = Layout::parse(database)?;
     let first_id = read_u32(database, 0x1c)?;
-    let count = images.len() as u32;
-    first_id.checked_add(count).ok_or(DAMAGED)?;
+    let next_id = first_id.checked_add(added.len() as u32).ok_or(DAMAGED)?;
+
+    let mut entries: Vec<Vec<u8>> = Vec::new();
+    for &item in &layout.images {
+        let end = item + read_size(database, item + 8)?;
+        let mut entry = database.get(item..end).ok_or(DAMAGED)?.to_vec();
+        let id = read_u32(&entry, 0x10)?;
+        if let Some(changed) = uses.iter().find(|changed| changed.image == id) {
+            if changed.song_count == 0 {
+                continue;
+            }
+            put(&mut entry, 0x14, &changed.song.to_le_bytes())?;
+            put(&mut entry, 0x38, &changed.song_count.to_le_bytes())?;
+        }
+        entries.push(entry);
+    }
 
     let mut thumbnails = Vec::new();
-    for format in &layout.formats {
-        let file_name = format.file_name();
-        let size = file_size(&file_name)?;
-        let offset = u32::try_from(size).map_err(|_| DAMAGED)?;
-        let grown = u64::from(format.slot_size()) * u64::from(count) + size;
-        if offset % format.slot_size() != 0 || u32::try_from(grown).is_err() {
-            return Err(DAMAGED);
+    let mut offsets = Vec::new();
+    if !added.is_empty() {
+        let mut used = HashSet::new();
+        for entry in &entries {
+            used.extend(thumbnail_offsets(entry)?);
         }
-        thumbnails.push(Thumbnail {
-            file_name,
-            offset,
-            pixels: images
-                .iter()
-                .flat_map(|image| image.cover.render(format.side))
-                .collect(),
-        });
+        for format in &layout.formats {
+            let name = format.file_name();
+            let mut contents = read_file(&name)?;
+            let slot = format.slot_size() as usize;
+            if contents.len() % slot != 0 {
+                return Err(DAMAGED);
+            }
+            let mut free = (0..).step_by(slot).filter(|&offset| {
+                u32::try_from(offset).is_ok_and(|offset| !used.contains(&(format.id, offset)))
+            });
+            let mut chosen = Vec::new();
+            for image in added {
+                let offset: usize = free.next().ok_or(DAMAGED)?;
+                contents.resize(contents.len().max(offset + slot), 0);
+                contents[offset..offset + slot].copy_from_slice(&image.cover.render(format.side));
+                chosen.push(offset as u32);
+            }
+            u32::try_from(contents.len()).map_err(|_| DAMAGED)?;
+            thumbnails.push((name, contents));
+            offsets.push(chosen);
+        }
+    }
+    let image_ids: Vec<u32> = (first_id..next_id).collect();
+    for (index, (id, image)) in image_ids.iter().zip(added).enumerate() {
+        let locations = layout.formats.iter().zip(&offsets);
+        let locations = locations.map(|(format, chosen)| (*format, chosen[index]));
+        entries.push(image_entry(*id, image, &locations.collect::<Vec<_>>()));
     }
 
-    let image_ids: Vec<u32> = (first_id..first_id + count).collect();
-    let mut entries = Vec::new();
-    for (slot, (id, image)) in image_ids.iter().zip(images).enumerate() {
-        let locations = layout.formats.iter().zip(&thumbnails);
-        let locations = locations.map(|(format, thumbnail)| {
-            let offset = thumbnail.offset + slot as u32 * format.slot_size();
-            (*format, offset)
-        });
-        entries.extend(image_entry(*id, image, &locations.collect::<Vec<_>>()));
-    }
+    let images = entries.concat();
+    let images_start = layout.images_list + read_size(database, layout.images_list + 4)?;
     let mut result = database.to_vec();
-    result.splice(
-        layout.images_end..layout.images_end,
-        entries.iter().copied(),
-    );
-    let grow = |result: &mut [u8], offset: usize, by: u32| {
-        let value = read_u32(database, offset)?.checked_add(by).ok_or(DAMAGED)?;
-        result[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        Ok::<_, Error>(())
+    let size_change = images.len() as i64 - (layout.images_end - images_start) as i64;
+    let resized = |offset: usize| {
+        let size = i64::from(read_u32(database, offset)?) + size_change;
+        u32::try_from(size).map_err(|_| DAMAGED)
     };
-    grow(&mut result, 0x08, entries.len() as u32)?;
-    grow(&mut result, 0x1c, count)?;
-    grow(&mut result, layout.images_section + 8, entries.len() as u32)?;
-    grow(&mut result, layout.images_list + 8, count)?;
+    put(&mut result, 0x08, &resized(0x08)?.to_le_bytes())?;
+    put(&mut result, 0x1c, &next_id.to_le_bytes())?;
+    let section_size = layout.images_section + 8;
+    put(
+        &mut result,
+        section_size,
+        &resized(section_size)?.to_le_bytes(),
+    )?;
+    let count = entries.len() as u32;
+    put(&mut result, layout.images_list + 8, &count.to_le_bytes())?;
+    result.splice(images_start..layout.images_end, images);
 
-    Ok(Appended {
+    Ok(Updated {
         image_ids,
         database: result,
         thumbnails,
     })
 }
 
-/// 새 항목을 끼워 넣는 데 필요한 위치들.
+/// 사진 항목이 가리키는 (크기 번호, `.ithmb` 파일 안의 위치)들.
+fn thumbnail_offsets(entry: &[u8]) -> Result<Vec<(u32, u32)>, Error> {
+    let mut offsets = Vec::new();
+    let mut child = read_size(entry, 4)?;
+    for _ in 0..read_u32(entry, 0x0c)? {
+        expect_magic(entry, child, b"mhod")?;
+        if read_u32(entry, child + 0x0c)? == 2 {
+            let location = child + read_size(entry, child + 4)?;
+            expect_magic(entry, location, b"mhni")?;
+            offsets.push((
+                read_u32(entry, location + 0x10)?,
+                read_u32(entry, location + 0x14)?,
+            ));
+        }
+        child += read_size(entry, child + 8)?.max(1);
+    }
+    Ok(offsets)
+}
+
+/// 사진 목록을 고치는 데 필요한 위치들.
 struct Layout {
     images_section: usize,
     images_list: usize,
+    images: Vec<usize>,
     images_end: usize,
     formats: Vec<ThumbnailFormat>,
 }
@@ -230,8 +279,8 @@ impl Layout {
             }
             match read_u32(data, offset + 12)? {
                 1 => {
-                    check_items(data, list, end, b"mhli", b"mhii")?;
-                    images = Some((offset, list, end));
+                    let items = check_items(data, list, end, b"mhli", b"mhii")?;
+                    images = Some((offset, list, items, end));
                 }
                 3 => {
                     for item in check_items(data, list, end, b"mhlf", b"mhif")? {
@@ -246,13 +295,14 @@ impl Layout {
             offset = end;
         }
 
-        let (images_section, images_list, images_end) = images.ok_or(DAMAGED)?;
+        let (images_section, images_list, images, images_end) = images.ok_or(DAMAGED)?;
         if formats.is_empty() || offset != data.len() {
             return Err(DAMAGED);
         }
         Ok(Self {
             images_section,
             images_list,
+            images,
             images_end,
             formats,
         })
@@ -380,6 +430,12 @@ fn expect_magic(data: &[u8], offset: usize, magic: &[u8; 4]) -> Result<(), Error
     }
 }
 
+fn put(data: &mut [u8], offset: usize, bytes: &[u8]) -> Result<(), Error> {
+    let target = data.get_mut(offset..offset + bytes.len());
+    target.ok_or(DAMAGED)?.copy_from_slice(bytes);
+    Ok(())
+}
+
 fn read_u32(data: &[u8], offset: usize) -> Result<u32, Error> {
     let bytes = data.get(offset..).and_then(|rest| rest.first_chunk());
     bytes.map(|bytes| u32::from_le_bytes(*bytes)).ok_or(DAMAGED)
@@ -419,6 +475,7 @@ pub(crate) fn empty_database() -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::HashMap;
     use std::io::Cursor;
 
     use super::*;
@@ -457,54 +514,66 @@ pub(crate) mod tests {
         assert_eq!(pixel(25, 47), [0, 0], "아래쪽 여백");
     }
 
+    /// 사진을 더하고, 기기의 파일도 그만큼 바꾼다.
+    fn apply(
+        files: &mut HashMap<String, Vec<u8>>,
+        database: &[u8],
+        added: &[NewImage],
+        uses: &[ImageUse],
+    ) -> Updated {
+        let updated = update(database, added, uses, |name| {
+            Ok(files.get(name).cloned().unwrap_or_default())
+        })
+        .unwrap();
+        files.extend(updated.thumbnails.iter().cloned());
+        updated
+    }
+
+    fn entries(database: &[u8]) -> Vec<&[u8]> {
+        let layout = Layout::parse(database).unwrap();
+        let end = |item: usize| item + read_size(database, item + 8).unwrap();
+        let items = layout.images.iter();
+        items.map(|&item| &database[item..end(item)]).collect()
+    }
+
+    /// 88×88 사진의 위치.
+    fn offset(entry: &[u8]) -> u32 {
+        thumbnail_offsets(entry).unwrap()[0].1
+    }
+
     #[test]
-    fn appends_images_without_touching_existing_ones() {
+    fn adds_images_without_touching_existing_ones() {
         let cover = Cover::decode(&png(10, 10, [1, 2, 3])).unwrap();
         let empty = empty_database();
-        let first = append(&empty, &[image(7, &cover)], |_| Ok(0)).unwrap();
+        let mut files = HashMap::new();
+        let first = apply(&mut files, &empty, &[image(7, &cover)], &[]);
         assert_eq!(first.image_ids, [100]);
         // 실제 기기의 항목 크기와 같다.
         assert_eq!(first.database.len(), empty.len() + 928);
+        let old_files = files.clone();
 
-        let sizes = |name: &str| {
-            let thumbnail = first.thumbnails.iter().find(|t| t.file_name == name);
-            Ok(thumbnail.unwrap().pixels.len() as u64)
-        };
         let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
         let more = [image(-8, &cover), image(9, &blue)];
-        let second = append(&first.database, &more, sizes).unwrap();
+        let second = apply(&mut files, &first.database, &more, &[]);
         assert_eq!(second.image_ids, [101, 102]);
-
-        let layout = Layout::parse(&second.database).unwrap();
-        let list = layout.images_list;
-        let end = layout.images_end;
-        let items = check_items(&second.database, list, end, b"mhli", b"mhii").unwrap();
-        assert_eq!(items.len(), 3);
         assert_eq!(read_u32(&second.database, 0x1c).unwrap(), 103);
-        assert_eq!(
-            second.database[items[0]..items[1]],
-            first.database[items[0]..items[1]]
-        );
-        assert_eq!(
-            second.database[items[1] + 0x14..][..8],
-            (-8i64).to_le_bytes()
-        );
-        for thumbnail in &second.thumbnails {
-            // 이미 한 장이 있던 파일에 두 장을 더했다.
-            let slot = thumbnail.offset as usize;
-            assert_eq!(thumbnail.pixels.len(), slot * 2);
-            assert_eq!(thumbnail.pixels[slot..slot + 2], [0x1f, 0], "파랑");
+
+        let items = entries(&second.database);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0], entries(&first.database)[0]);
+        assert_eq!(items[1][0x14..][..8], (-8i64).to_le_bytes());
+        assert_eq!([0, 1, 2].map(|i| offset(items[i])), [0, 15488, 30976]);
+        for (name, old) in &old_files {
+            let new = &files[name];
+            assert_eq!(new.len(), old.len() * 3);
+            assert!(new.starts_with(old));
+            assert_eq!(new[old.len() * 2..][..2], [0x1f, 0], "파랑");
         }
-        // 88×88 사진의 위치.
-        let offset = |item: usize| {
-            read_u32(
-                &second.database,
-                items[item] + IMAGE_HEADER_SIZE + 24 + 0x14,
-            )
-            .unwrap()
-        };
-        assert_eq!([0, 1, 2].map(offset), [0, 15488, 30976]);
-        let names: Vec<_> = second.thumbnails.iter().map(|t| &t.file_name[..]).collect();
+        let names: Vec<_> = second
+            .thumbnails
+            .iter()
+            .map(|(name, _)| &name[..])
+            .collect();
         assert_eq!(
             names,
             [
@@ -517,17 +586,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn removes_unused_images_and_reuses_their_place() {
+        let red = Cover::decode(&png(10, 10, [255, 0, 0])).unwrap();
+        let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
+        let mut files = HashMap::new();
+        let images = [image(1, &red), image(2, &red), image(3, &red)];
+        let before = apply(&mut files, &empty_database(), &images, &[]);
+        let uses = [
+            ImageUse {
+                image: 101,
+                song: 0,
+                song_count: 0,
+            },
+            ImageUse {
+                image: 102,
+                song: 9,
+                song_count: 4,
+            },
+        ];
+
+        let removed = apply(&mut files, &before.database, &[], &uses);
+        assert!(removed.thumbnails.is_empty(), "픽셀 파일은 그대로 둔다");
+        let items = entries(&removed.database);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0], entries(&before.database)[0]);
+        assert_eq!(items[1][0x14..][..8], 9i64.to_le_bytes());
+        assert_eq!(items[1][0x38], 4);
+
+        let added = [image(5, &blue), image(6, &blue)];
+        let refilled = apply(&mut files, &removed.database, &added, &[]);
+        // 지운 사진의 번호는 다시 쓰지 않는다.
+        assert_eq!(refilled.image_ids, [103, 104]);
+        let items = entries(&refilled.database);
+        assert_eq!([2, 3].map(|i| offset(items[i])), [15488, 15488 * 3]);
+        let colors = files["F1085_1.ithmb"].chunks(15488).map(|slot| slot[0]);
+        assert_eq!(colors.collect::<Vec<_>>(), [0, 0x1f, 0, 0x1f]);
+    }
+
+    #[test]
     fn rejects_unexpected_structure() {
         let cover = Cover::decode(&png(10, 10, [1, 2, 3])).unwrap();
         let images = [image(1, &cover)];
         let database = empty_database();
-        assert!(append(&database[..200], &images, |_| Ok(0)).is_err());
+        assert!(update(&database[..200], &images, &[], |_| Ok(vec![])).is_err());
         assert!(
-            append(&database, &images, |_| Ok(3)).is_err(),
+            update(&database, &images, &[], |_| Ok(vec![0; 3])).is_err(),
             "칸 중간에서 끝난 파일"
         );
         let mut wrong_count = database.clone();
         wrong_count[FILE_HEADER_SIZE + 96 + 8] = 1;
-        assert!(append(&wrong_count, &images, |_| Ok(0)).is_err());
+        assert!(update(&wrong_count, &images, &[], |_| Ok(vec![])).is_err());
     }
 }

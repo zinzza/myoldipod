@@ -1,10 +1,13 @@
-//! 곡 목록 DB(`Library`·`Locations`·`Dynamic.itdb`)에 곡을 추가한다. 기기가 아니라 PC의 사본을 고친다.
+//! 곡 목록 DB(`Library`·`Locations`·`Dynamic.itdb`)에 곡을 추가하고 지운다. 기기가 아니라 PC의 사본을 고친다.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::change::Change;
 use crate::device::MUSIC_DIR;
 use crate::mp3::Mp3;
 use crate::sort::{sort_key, sort_name};
@@ -13,7 +16,9 @@ use crate::{Device, Error, FileContext};
 /// 이름이 없는 "알 수 없음" 행의 정렬 번호.
 const UNKNOWN_ORDER: i64 = 0xffff_ffff;
 /// 이름마다 100씩 띄어 적는다. 장르 표만 1씩이다.
-const ORDER_STEP: i64 = 100;
+pub(crate) const ORDER_STEP: i64 = 100;
+/// 1970년부터 2001년 1월 1일(UTC)까지의 초. 기기의 시각은 2001년부터 센다.
+const DEVICE_EPOCH: u64 = 978_307_200;
 /// 'FILE'.
 const LOCATION_TYPE_FILE: u32 = u32::from_be_bytes(*b"FILE");
 /// 'MP3 '.
@@ -40,7 +45,19 @@ pub(crate) struct NewSong<'a> {
     pub now: i64,
 }
 
+/// 기기의 방식으로 적은 지금 시각.
+pub(crate) fn device_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs().saturating_sub(DEVICE_EPOCH)) as i64
+}
+
 impl<'a> Staged<'a> {
+    /// 이미 복사해 둔 폴더.
+    pub fn at(dir: &'a Path) -> Self {
+        Self { dir }
+    }
+
     /// 기기의 DB를 `dir`로 복사한다.
     pub fn copy_from(device: &Device, dir: &'a Path) -> Result<Self, Error> {
         let source = device.library_dir();
@@ -65,42 +82,160 @@ impl<'a> Staged<'a> {
     pub fn open(&self, name: &str) -> Result<Connection, Error> {
         Ok(Connection::open(self.path(name))?)
     }
+}
 
-    pub fn add(&self, songs: &[NewSong]) -> Result<(), Error> {
-        self.edit(LIBRARY, |db| {
-            songs.iter().try_for_each(|song| add_to_library(db, song))
-        })?;
-        self.edit(LOCATIONS, |db| {
-            songs.iter().try_for_each(|song| add_to_locations(db, song))
-        })?;
-        self.edit(DYNAMIC, |db| {
-            for song in songs {
-                db.execute(
-                    "INSERT INTO item_stats (item_pid, bookmark_time_ms, bookmark_time_ms_common)
-                     VALUES (?, 0.0, 0.0)",
-                    [song.id],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    fn edit(
-        &self,
-        name: &str,
-        change: impl FnOnce(&Transaction) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let mut connection = self.open(name)?;
-        let transaction = connection.transaction()?;
-        change(&transaction)?;
-        transaction.commit()?;
-        let check: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-        if check != "ok" {
-            return Err(Error::Format("고친 DB가 올바르지 않습니다"));
+pub(crate) fn add(change: &mut Change, songs: &[NewSong]) -> Result<(), Error> {
+    change.edit(LIBRARY, |db| {
+        songs.iter().try_for_each(|song| add_to_library(db, song))
+    })?;
+    change.edit(LOCATIONS, |db| {
+        songs.iter().try_for_each(|song| add_to_locations(db, song))
+    })?;
+    change.edit(DYNAMIC, |db| {
+        for song in songs {
+            db.execute(
+                "INSERT INTO item_stats (item_pid, bookmark_time_ms, bookmark_time_ms_common)
+                 VALUES (?, 0.0, 0.0)",
+                [song.id],
+            )?;
         }
-        connection.close().map_err(|(_, error)| error)?;
         Ok(())
+    })
+}
+
+/// `Library.itdb`에서 곡들을 지운다. `size`는 지우는 음악 파일 크기의 합이다.
+pub(crate) fn remove(
+    db: &Transaction,
+    songs: &HashSet<i64>,
+    size: i64,
+    now: i64,
+) -> Result<(), Error> {
+    let mut groups = BTreeSet::new();
+    let mut playlists = BTreeSet::new();
+    for song in songs {
+        let group: Option<(i64, i64, i64)> = db
+            .query_row(
+                "SELECT album_pid, track_artist_pid, genre_id FROM item WHERE pid = ?",
+                [song],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        groups.insert(group.ok_or(Error::SongNotFound)?);
+        let mut statement =
+            db.prepare("SELECT container_pid FROM item_to_container WHERE item_pid = ?")?;
+        for playlist in statement.query_map([song], |row| row.get::<_, i64>(0))? {
+            playlists.insert(playlist?);
+        }
     }
+    for song in songs {
+        for table in [
+            "avformat_info",
+            "video_info",
+            "video_characteristics",
+            "store_info",
+            "podcast_info",
+            "item_to_container",
+            "container_seed",
+        ] {
+            db.execute(&format!("DELETE FROM {table} WHERE item_pid = ?"), [song])?;
+        }
+        db.execute("DELETE FROM item WHERE pid = ?", [song])?;
+    }
+    for song in songs {
+        db.execute(
+            "UPDATE album SET artwork_item_pid = COALESCE(
+                 (SELECT pid FROM item WHERE album_pid = album.pid AND artwork_status = 1
+                  ORDER BY physical_order LIMIT 1), 0)
+             WHERE artwork_item_pid = ?",
+            [song],
+        )?;
+    }
+
+    // 곡이 없어진 이름을 지운다. iTunes가 남겨 둔 이름 없는 행은 그대로 둔다.
+    db.execute_batch(
+        "DELETE FROM album WHERE pid NOT IN (SELECT album_pid FROM item)
+             AND (name IS NOT NULL
+                  OR artist_pid NOT IN (SELECT pid FROM artist WHERE name IS NULL)
+                     AND artist_pid NOT IN (SELECT artist_pid FROM item));
+         DELETE FROM artist WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT artist_pid FROM item);
+         DELETE FROM track_artist WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT track_artist_pid FROM item);
+         DELETE FROM composer WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT composer_pid FROM item);
+         DELETE FROM genre_map WHERE id NOT IN (SELECT genre_id FROM item);",
+    )?;
+    for (album, track_artist, genre) in groups {
+        refresh_counts(db, album, track_artist, genre)?;
+    }
+
+    // 남은 순서에 빈 번호가 없게 다시 적는다.
+    db.execute_batch(
+        "UPDATE item SET physical_order = position
+         FROM (SELECT pid AS moved, ROW_NUMBER() OVER (ORDER BY physical_order) - 1 AS position
+               FROM item)
+         WHERE pid = moved;
+         UPDATE item_to_container SET physical_order = position
+         FROM (SELECT rowid AS moved, ROW_NUMBER() OVER
+                   (PARTITION BY container_pid ORDER BY physical_order) - 1 AS position
+               FROM item_to_container)
+         WHERE item_to_container.rowid = moved;",
+    )?;
+    for (columns, step) in [
+        (TITLE_ORDER, ORDER_STEP),
+        (TRACK_ARTIST_ORDER, ORDER_STEP),
+        (ARTIST_ORDER, ORDER_STEP),
+        (ALBUM_ORDER, ORDER_STEP),
+        (COMPOSER_ORDER, ORDER_STEP),
+        (ITEM_GENRE_ORDER, ORDER_STEP),
+        (GENRE_ORDER, 1),
+    ] {
+        close_gaps(db, columns, step)?;
+    }
+
+    for playlist in playlists {
+        db.execute(
+            "UPDATE container SET date_modified = ? WHERE pid = ?",
+            [now, playlist],
+        )?;
+    }
+    db.execute(
+        "UPDATE track_size_calc SET size = MAX(size - ?, 0) WHERE kind = 'audio'",
+        [size],
+    )?;
+    Ok(())
+}
+
+/// 같은 번호를 쓰는 열들의 번호를 순서는 그대로 두고 `step`, `step * 2`, …로 다시 적는다.
+fn close_gaps(db: &Transaction, columns: &[OrderColumn], step: i64) -> Result<(), Error> {
+    let mut orders = BTreeSet::new();
+    for OrderColumn { table, column } in columns {
+        let mut statement = db.prepare(&format!(
+            "SELECT DISTINCT {column} FROM {table}
+             WHERE {column} IS NOT NULL AND {column} < {UNKNOWN_ORDER}"
+        ))?;
+        for order in statement.query_map([], |row| row.get::<_, i64>(0))? {
+            orders.insert(order?);
+        }
+    }
+    db.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS renumbered (old INTEGER PRIMARY KEY, new INTEGER);
+         DELETE FROM temp.renumbered;",
+    )?;
+    let mut statement = db.prepare("INSERT INTO temp.renumbered VALUES (?, ?)")?;
+    for (index, old) in orders.into_iter().enumerate() {
+        let new = (index as i64 + 1) * step;
+        if new != old {
+            statement.execute([old, new])?;
+        }
+    }
+    for OrderColumn { table, column } in columns {
+        db.execute(
+            &format!("UPDATE {table} SET {column} = new FROM temp.renumbered WHERE {column} = old"),
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
@@ -247,27 +382,27 @@ fn add_to_library(db: &Transaction, song: &NewSong) -> Result<(), Error> {
             [song.id, album.id],
         )?;
     }
-    refresh_counts(db, &album, &track_artist, &genre)
+    refresh_counts(db, album.id, track_artist.id, genre.id)
 }
 
 fn refresh_counts(
     db: &Transaction,
-    album: &Entry,
-    track_artist: &Entry,
-    genre: &Entry,
+    album: i64,
+    track_artist: i64,
+    genre: i64,
 ) -> Result<(), Error> {
     db.execute(
         "UPDATE album SET has_songs = 1,
              item_count = (SELECT COUNT(*) FROM item WHERE album_pid = album.pid)
          WHERE pid = ?",
-        [album.id],
+        [album],
     )?;
     db.execute(
         "UPDATE track_artist SET has_songs = 1, has_non_compilation_tracks = 1,
              album_count = (SELECT COUNT(DISTINCT album_pid) FROM item
                             WHERE track_artist_pid = track_artist.pid)
          WHERE pid = ?",
-        [track_artist.id],
+        [track_artist],
     )?;
     db.execute(
         "UPDATE genre_map SET has_music = 1,
@@ -276,7 +411,7 @@ fn refresh_counts(
              album_count_calc = (SELECT COUNT(DISTINCT album_pid) FROM item
                                  WHERE genre_id = genre_map.id)
          WHERE id = ?",
-        [genre.id],
+        [genre],
     )?;
     Ok(())
 }
@@ -296,6 +431,28 @@ struct OrderColumn {
 const fn column(table: &'static str, column: &'static str) -> OrderColumn {
     OrderColumn { table, column }
 }
+
+const TITLE_ORDER: &[OrderColumn] = &[column("item", "title_order")];
+const TRACK_ARTIST_ORDER: &[OrderColumn] = &[
+    column("track_artist", "name_order"),
+    column("item", "artist_order"),
+];
+const ARTIST_ORDER: &[OrderColumn] = &[
+    column("artist", "name_order"),
+    column("album", "artist_order"),
+    column("item", "album_artist_order"),
+];
+const ALBUM_ORDER: &[OrderColumn] = &[
+    column("album", "name_order"),
+    column("album", "sort_order"),
+    column("item", "album_order"),
+];
+const COMPOSER_ORDER: &[OrderColumn] = &[
+    column("composer", "name_order"),
+    column("item", "composer_order"),
+];
+const GENRE_ORDER: &[OrderColumn] = &[column("genre_map", "genre_order")];
+const ITEM_GENRE_ORDER: &[OrderColumn] = &[column("item", "genre_order")];
 
 /// `name`이 들어갈 정렬 번호를 구한다. 처음 나오는 이름이면 그 뒤의 번호를 모두 한 칸씩 민다.
 ///
@@ -365,7 +522,7 @@ fn order_of_genre(db: &Transaction, name: Option<&str>) -> Result<i64, Error> {
              ORDER BY genre_order",
             name,
             ORDER_STEP,
-            &[column("item", "genre_order")],
+            ITEM_GENRE_ORDER,
         );
     }
     let last: i64 = db.query_row(
@@ -384,7 +541,7 @@ fn order_of_title(db: &Transaction, title: &str) -> Result<i64, Error> {
          WHERE sort_title IS NOT NULL ORDER BY title_order",
         title,
         ORDER_STEP,
-        &[column("item", "title_order")],
+        TITLE_ORDER,
     )
 }
 
@@ -452,10 +609,7 @@ fn find_or_add_track_artist(db: &Transaction, name: Option<&str>) -> Result<Entr
             &named_rows("track_artist"),
             name,
             ORDER_STEP,
-            &[
-                column("track_artist", "name_order"),
-                column("item", "artist_order"),
-            ],
+            TRACK_ARTIST_ORDER,
         )?,
     };
     let id = next_id(db, "track_artist", "pid")?;
@@ -481,17 +635,7 @@ fn find_or_add_artist(db: &Transaction, name: Option<&str>) -> Result<Entry, Err
     }
     let order = match name {
         None => UNKNOWN_ORDER,
-        Some(name) => insert_order(
-            db,
-            &named_rows("artist"),
-            name,
-            ORDER_STEP,
-            &[
-                column("artist", "name_order"),
-                column("album", "artist_order"),
-                column("item", "album_artist_order"),
-            ],
-        )?,
+        Some(name) => insert_order(db, &named_rows("artist"), name, ORDER_STEP, ARTIST_ORDER)?,
     };
     let id = random_id();
     let label = name.unwrap_or("Unknown Artist");
@@ -519,17 +663,7 @@ fn find_or_add_album(db: &Transaction, name: Option<&str>, artist: &Entry) -> Re
     }
     let order = match name {
         None => UNKNOWN_ORDER,
-        Some(name) => insert_order(
-            db,
-            &named_rows("album"),
-            name,
-            ORDER_STEP,
-            &[
-                column("album", "name_order"),
-                column("album", "sort_order"),
-                column("item", "album_order"),
-            ],
-        )?,
+        Some(name) => insert_order(db, &named_rows("album"), name, ORDER_STEP, ALBUM_ORDER)?,
     };
     let entry = Entry {
         id: random_id(),
@@ -569,10 +703,7 @@ fn find_or_add_composer(db: &Transaction, name: Option<&str>) -> Result<Entry, E
             &named_rows("composer"),
             name,
             ORDER_STEP,
-            &[
-                column("composer", "name_order"),
-                column("item", "composer_order"),
-            ],
+            COMPOSER_ORDER,
         )?,
     };
     let id = next_id(db, "composer", "pid")?;
@@ -612,7 +743,7 @@ fn find_or_add_genre(db: &Transaction, name: Option<&str>) -> Result<Entry, Erro
             ),
             name,
             1,
-            &[column("genre_map", "genre_order")],
+            GENRE_ORDER,
         )?,
     };
     let id = next_id(db, "genre_map", "id")?;

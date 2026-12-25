@@ -7,7 +7,7 @@ use crate::theme;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
-        ui.label("곡을 넣기 전마다 아이팟의 곡 목록과 앨범 사진을 PC에 백업합니다. 음악 파일은 들어 있지 않습니다.");
+        ui.label("아이팟을 고치기 전마다 곡 목록과 앨범 사진을 PC에 백업합니다. 음악 파일은 지운 곡의 것만 담습니다.");
         let idle = app.busy.is_none();
         let Some(connected) = app.connected() else {
             ui.label("아이팟을 연결하면 그 아이팟의 백업이 여기에 나옵니다.");
@@ -40,6 +40,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.label(backup.name());
                     let size = format!("{:.1}MB", backup.size as f64 / 1e6);
                     ui.label(RichText::new(size).weak());
+                    if backup.songs > 0 {
+                        let text = format!("지운 {}곡의 음악 파일 포함", backup.songs);
+                        ui.label(RichText::new(text).weak());
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let restore = ui.add_enabled(idle, egui::Button::new("복원…"));
                         restore.widget_info(|| {
@@ -68,6 +72,7 @@ pub fn show_confirmation(app: &mut App, ctx: &egui::Context) {
         ui.heading("이 백업으로 되돌릴까요?");
         ui.label(RichText::new(backup.name()).strong());
         ui.label("백업한 뒤에 넣은 곡은 아이팟의 곡 목록에서 사라집니다. 그 음악 파일은 아이팟에 남습니다.");
+        ui.label("백업한 뒤에 지운 곡은 음악 파일과 함께 돌아옵니다.");
         ui.label("지금 상태를 먼저 백업하므로 다시 되돌릴 수 있습니다.");
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

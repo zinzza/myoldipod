@@ -9,7 +9,10 @@ mod backup_view;
 mod covers;
 mod library_view;
 mod picker;
+mod playlist_view;
+mod playlists;
 mod queue;
+mod selection;
 #[cfg(test)]
 mod tests;
 mod theme;

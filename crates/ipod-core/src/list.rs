@@ -5,13 +5,18 @@ use std::fs;
 use std::path::Path;
 
 use crate::library::{self, Staged};
+use crate::playlist::{self, Playlist};
 use crate::{Device, Error, FileContext};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SongEntry {
+    /// 기기 안에서 곡을 가리키는 번호.
+    pub id: i64,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// 이름과 앨범 아티스트가 모두 같은 곡끼리 같다.
+    pub album_id: i64,
     pub duration_ms: u64,
     pub has_artwork: bool,
     pub file_size: u64,
@@ -25,6 +30,8 @@ pub struct SongEntry {
 pub struct Listing {
     /// 기기가 보여 주는 제목 순서.
     pub songs: Vec<SongEntry>,
+    /// 기기가 보여 주는 재생목록. 이름 순서다.
+    pub playlists: Vec<Playlist>,
     /// 음악 폴더에 있지만 DB에 없어서 기기에 보이지 않는 파일.
     pub unlisted_files: Vec<String>,
 }
@@ -44,7 +51,8 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
     )?;
     let mut statement = db.prepare(
         "SELECT item.title, item.artist, item.album, item.total_time_ms, item.artwork_status,
-                location.file_size, location.location
+                location.file_size, location.location, item.pid,
+                item.album_pid
          FROM item LEFT JOIN locations.location ON location.item_pid = item.pid
          ORDER BY item.title_order, item.physical_order",
     )?;
@@ -52,6 +60,8 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
         .query_map([], |row| {
             let location: String = row.get::<_, Option<String>>(6)?.unwrap_or_default();
             Ok(SongEntry {
+                id: row.get(7)?,
+                album_id: row.get(8)?,
                 title: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 artist: row.get(1)?,
                 album: row.get(2)?,
@@ -74,6 +84,7 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
         .collect();
     Ok(Listing {
         songs,
+        playlists: playlist::read(&db)?,
         unlisted_files,
     })
 }

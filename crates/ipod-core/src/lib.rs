@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 mod add;
 mod artwork;
 mod backup;
+mod change;
+mod covers;
 mod device;
 mod library;
 mod list;
 mod mp3;
+mod playlist;
+mod remove;
 mod signature;
 mod sort;
 mod store;
@@ -21,10 +25,13 @@ mod usb;
 pub use add::{AddedSong, Progress, SongToAdd, add_songs};
 pub use artwork::Cover;
 pub use backup::{Backup, RestoreReport};
+pub use covers::{embedded_cover, set_covers};
 pub use device::{Device, SignatureReport};
 pub use hashab::DeviceId;
 pub use list::{Listing, SongEntry, list_songs};
 pub use mp3::{Mp3, Tags};
+pub use playlist::{Playlist, PlaylistEdit, edit_playlists};
+pub use remove::remove_songs;
 pub use store::BackupStore;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +40,8 @@ pub enum Error {
     File { path: PathBuf, source: io::Error },
     #[error("USB 장치를 조회하지 못했습니다: {0}")]
     Usb(#[source] io::Error),
+    #[error("아이팟에 없는 곡입니다. 목록을 다시 읽어 주세요")]
+    SongNotFound,
     #[error("{0}")]
     Format(&'static str),
     #[error("이미 있는 폴더에는 백업할 수 없습니다: {0}")]

@@ -14,8 +14,9 @@ use crate::artwork::tests::png;
 use crate::sort::sort_key;
 use crate::testing::{empty_nano, nano_from_backup, write_tagged_mp3};
 use crate::{
-    AddedSong, BackupStore, Cover, Device, DeviceId, Error, Mp3, Progress, SongToAdd, add_songs,
-    list_songs,
+    AddedSong, Backup, BackupStore, Cover, Device, DeviceId, Error, Mp3, Playlist, PlaylistEdit,
+    Progress, SongEntry, SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs,
+    remove_songs, set_covers,
 };
 
 const ID: DeviceId = [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78];
@@ -60,6 +61,45 @@ impl Fixture {
 
     fn add_all(&self, songs: &[SongToAdd]) -> Result<Vec<AddedSong>, Error> {
         add_songs(&self.device, songs, &self.new_backup_dir(), |_| {})
+    }
+
+    /// 제목으로 곡을 찾는다.
+    fn song(&self, title: &str) -> SongEntry {
+        let songs = list_songs(&self.device).unwrap().songs;
+        songs.into_iter().find(|song| song.title == title).unwrap()
+    }
+
+    fn ids(&self, titles: &[&str]) -> Vec<i64> {
+        titles.iter().map(|title| self.song(title).id).collect()
+    }
+
+    /// `Library.itdb`에서 읽는다. 열어 두면 기기에 쓸 수 없으므로 바로 닫는다.
+    fn library_numbers(&self, sql: &str) -> Vec<i64> {
+        numbers(&self.library("Library.itdb"), sql)
+    }
+
+    fn dynamic_numbers(&self, sql: &str) -> Vec<i64> {
+        numbers(&self.library("Dynamic.itdb"), sql)
+    }
+
+    fn playlists(&self) -> Vec<Playlist> {
+        list_songs(&self.device).unwrap().playlists
+    }
+
+    fn device_contents(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        contents(self.device.root(), &mut files);
+        files
+    }
+
+    /// (`ArtworkDB`의 사진 번호, 쓰는 곡 수)들.
+    fn images(&self) -> Vec<(u8, u8)> {
+        let database = fs::read(self.device.artwork_dir().join("ArtworkDB")).unwrap();
+        let starts = database.windows(4).enumerate();
+        starts
+            .filter(|(_, magic)| magic == b"mhii")
+            .map(|(at, _)| (database[at + 0x10], database[at + 0x38]))
+            .collect()
     }
 
     fn new_backup_dir(&self) -> PathBuf {
@@ -146,10 +186,43 @@ fn assert_consistent(device: &Device) {
         "SELECT COUNT(*) FROM genre_map WHERE album_count_calc <> (SELECT COUNT(DISTINCT album_pid) FROM item WHERE genre_id = genre_map.id)".into(),
         "SELECT COUNT(*) FROM item WHERE pid NOT IN (SELECT item_pid FROM avformat_info) OR pid NOT IN (SELECT item_pid FROM item_to_container)".into(),
         "SELECT COUNT(*) FROM item WHERE genre_id NOT IN (SELECT id FROM genre_map) OR composer_pid NOT IN (SELECT pid FROM composer)".into(),
-        "SELECT COUNT(*) - COUNT(DISTINCT physical_order) FROM item_to_container".into(),
+        "SELECT COUNT(*) FROM (SELECT physical_order AS a, ROW_NUMBER() OVER (PARTITION BY container_pid ORDER BY physical_order) - 1 AS b FROM item_to_container) WHERE a <> b".into(),
+        "SELECT COUNT(*) FROM item i JOIN item_to_container c ON c.item_pid = i.pid AND container_pid = (SELECT primary_container_pid FROM db_info) WHERE i.physical_order <> c.physical_order".into(),
+        "SELECT COUNT(*) FROM item_to_container WHERE item_pid NOT IN (SELECT pid FROM item) OR container_pid NOT IN (SELECT pid FROM container)".into(),
+        "SELECT COUNT(*) FROM avformat_info WHERE item_pid NOT IN (SELECT pid FROM item)".into(),
+        "SELECT COUNT(*) FROM album WHERE artwork_item_pid <> 0 AND artwork_item_pid NOT IN (SELECT pid FROM item)".into(),
     ];
     for sql in &mismatches {
         assert_eq!(numbers(&db, sql), [0], "{sql}");
+    }
+    // 번호는 실제 기기처럼 빈틈없이 이어진다.
+    for (step, columns) in [
+        (100, "title_order AS o FROM item"),
+        (
+            100,
+            "artist_order AS o FROM item UNION SELECT name_order FROM track_artist",
+        ),
+        (
+            100,
+            "album_artist_order AS o FROM item UNION SELECT name_order FROM artist UNION SELECT artist_order FROM album",
+        ),
+        (
+            100,
+            "album_order AS o FROM item UNION SELECT name_order FROM album UNION SELECT sort_order FROM album",
+        ),
+        (
+            100,
+            "composer_order AS o FROM item UNION SELECT name_order FROM composer",
+        ),
+        (100, "genre_order AS o FROM item"),
+        (1, "genre_order AS o FROM genre_map"),
+    ] {
+        let sql =
+            format!("SELECT o FROM (SELECT {columns}) WHERE o IS NOT NULL GROUP BY o ORDER BY o");
+        let mut orders = numbers(&db, &sql);
+        orders.retain(|&order| order != UNKNOWN);
+        let expected: Vec<i64> = (1..).map(|i| i * step).take(orders.len()).collect();
+        assert_eq!(orders, expected, "{columns}");
     }
     assert!(device.verify_signatures().unwrap().locations);
 }
@@ -348,6 +421,12 @@ fn lists_backups_of_this_device_newest_first() {
         .map(|backup| backup.dir().file_name().unwrap().to_owned())
         .collect();
     assert_eq!(names, ["2026-01-03_수동", "2026-01-02"]);
+
+    // 1초 안에 여러 번 백업해도 이름이 겹치지 않는다.
+    for _ in 0..5 {
+        crate::Backup::create(&fixture.device, &store.new_dir("_연속")).unwrap();
+    }
+    assert_eq!(store.list(&fixture.device).unwrap().len(), 7);
 }
 
 #[test]
@@ -412,6 +491,356 @@ fn lists_missing_and_unlisted_files() {
     assert_eq!(listing.songs.len(), 1);
     assert!(!listing.songs[0].file_exists);
     assert_eq!(listing.unlisted_files, ["F00/STRAY.mp3"]);
+}
+
+#[test]
+fn fills_and_replaces_covers() {
+    let fixture = Fixture::new();
+    let red_png = png(10, 10, [255, 0, 0]);
+    let red = Cover::decode(&red_png).unwrap();
+    let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
+    for title in ["A", "B", "C"] {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), song(title, "Artist", "Album"));
+        let cover = (title != "C").then_some(&red);
+        fixture.add_all(&[SongToAdd { mp3: &mp3, cover }]).unwrap();
+    }
+    assert_eq!(fixture.images(), [(100, 1), (101, 1)]);
+    let music = fixture.song("C");
+    let before = rows_without_order(&fixture.library("Library.itdb"));
+
+    // 사진이 없던 곡에 넣고, 있던 곡의 사진은 바꾼다.
+    let ids = fixture.ids(&["A", "C"]);
+    let covers = [(ids[0], &blue), (ids[1], &blue)];
+    set_covers(&fixture.device, &covers, &fixture.new_backup_dir()).unwrap();
+    assert_consistent(&fixture.device);
+    // A만 쓰던 사진은 사라지고 새 사진을 두 곡이 함께 쓴다.
+    assert_eq!(fixture.images(), [(101, 1), (102, 2)]);
+    assert_eq!(
+        fixture.library_numbers("SELECT artwork_cache_id FROM item ORDER BY title"),
+        [102, 101, 102]
+    );
+    assert_eq!(
+        fixture.library_numbers("SELECT artwork_status FROM item"),
+        [1, 1, 1]
+    );
+    let pixels = fs::read(fixture.device.artwork_dir().join("F1074_1.ithmb")).unwrap();
+    assert_eq!(pixels.len(), 5000 * 2, "빈 칸을 다시 쓴다");
+    assert_eq!([pixels[0], pixels[5000]], [0x1f, 0]);
+    let after = fixture.song("C");
+    assert!(after.has_artwork);
+    assert_eq!((after.location, after.id), (music.location, music.id));
+    let after = rows_without_order(&fixture.library("Library.itdb"));
+    assert!(before.keys().eq(after.keys()));
+    assert_eq!(before[&fixture.song("B").id], after[&fixture.song("B").id]);
+
+    let missing = [(1, &red)];
+    let error = set_covers(&fixture.device, &missing, &fixture.new_backup_dir()).unwrap_err();
+    assert!(matches!(error, Error::SongNotFound), "{error}");
+
+    // 기기에 있는 MP3 안의 사진.
+    assert!(embedded_cover(&fixture.device, &fixture.song("B").location).is_none());
+    let mp3 = fixture.mp3("d.mp3", |tag| {
+        song("D", "Artist", "Album")(tag);
+        tag.push_picture(Picture::unchecked(red_png).mime_type(MimeType::Png).build());
+    });
+    fixture.add(&mp3, None).unwrap();
+    let found = embedded_cover(&fixture.device, &fixture.song("D").location);
+    assert_eq!(found, Some(red));
+}
+
+#[test]
+fn removes_songs_and_restores_their_files() {
+    let fixture = Fixture::new();
+    let store = BackupStore::new(fixture.temp.path().join("backups"));
+    let red = Cover::decode(&png(10, 10, [255, 0, 0])).unwrap();
+    let songs = [
+        ("A", "Alpha", "One", true),
+        ("B", "Beta", "Two", true),
+        ("C", "Beta", "Two", true),
+        ("D", "Gamma", "Three", false),
+    ];
+    let mp3s = songs.map(|(title, artist, album, _)| {
+        fixture.mp3(&format!("{title}.mp3"), |tag| {
+            song(title, artist, album)(tag);
+            tag.set_genre(format!("Genre {artist}"));
+        })
+    });
+    let requests: Vec<_> = mp3s
+        .iter()
+        .zip(songs)
+        .map(|(mp3, (.., has_cover))| SongToAdd {
+            mp3,
+            cover: has_cover.then_some(&red),
+        })
+        .collect();
+    fixture.add_all(&requests).unwrap();
+    let ids = fixture.ids(&["D", "B", "A"]);
+    let create = PlaylistEdit::Create {
+        name: "목록".into(),
+        songs: ids.clone(),
+    };
+    edit_playlists(&fixture.device, &[create], &fixture.new_backup_dir()).unwrap();
+    let full = fixture.device_contents();
+    let first = Backup::create(&fixture.device, &store.root().join("1")).unwrap();
+    assert_eq!(first.song_count(), 0);
+
+    let removed = fixture.ids(&["B"]);
+    remove_songs(&fixture.device, &removed, &store.root().join("2")).unwrap();
+    assert_consistent(&fixture.device);
+    let listing = list_songs(&fixture.device).unwrap();
+    let titles: Vec<_> = listing.songs.iter().map(|song| &song.title[..]).collect();
+    assert_eq!(titles, ["A", "C", "D"]);
+    assert!(listing.unlisted_files.is_empty(), "음악 파일도 지운다");
+    assert!(listing.songs.iter().all(|song| song.file_exists));
+    assert_eq!(listing.playlists[0].songs, [ids[0], ids[2]]);
+    assert_eq!(fixture.images(), [(100, 2)]);
+    assert_eq!(
+        fixture.library_numbers("SELECT COUNT(*) FROM track_artist"),
+        [3]
+    );
+    // 지운 곡 대신 같은 앨범의 다른 곡이 앨범을 대표한다.
+    let album_song = "SELECT artwork_item_pid FROM album WHERE name = 'Two'";
+    assert_eq!(fixture.library_numbers(album_song), fixture.ids(&["C"]));
+    let size: u64 = listing.songs.iter().map(|song| song.file_size).sum();
+    let recorded = fixture.library_numbers("SELECT size FROM track_size_calc");
+    assert_eq!(recorded, [size as i64]);
+
+    // 마지막 곡이 없어진 아티스트, 앨범, 장르도 사라진다.
+    let removed = fixture.ids(&["A", "C"]);
+    remove_songs(&fixture.device, &removed, &store.root().join("3")).unwrap();
+    assert_consistent(&fixture.device);
+    for table in ["item", "album", "artist", "track_artist", "genre_map"] {
+        let count = fixture.library_numbers(&format!("SELECT COUNT(*) FROM {table}"));
+        assert_eq!(count, [1], "{table}");
+    }
+    assert!(fixture.images().is_empty());
+    assert_eq!(
+        fixture.dynamic_numbers("SELECT COUNT(*) FROM item_stats"),
+        [1]
+    );
+
+    // 지우기 전의 백업에는 음악 파일이 없지만, 지울 때 만든 백업에서 찾아 되돌린다.
+    let backups = store.list(&fixture.device).unwrap();
+    let counts: Vec<_> = backups.iter().map(Backup::song_count).collect();
+    assert_eq!(counts, [2, 1, 0]);
+    store.restore(&first, &fixture.device).unwrap();
+    assert!(fixture.device_contents() == full, "지우기 전과 다르다");
+
+    // 다 지운 뒤에도 다시 넣을 수 있다.
+    let all = fixture.ids(&["A", "B", "C", "D"]);
+    remove_songs(&fixture.device, &all, &store.root().join("4")).unwrap();
+    assert_consistent(&fixture.device);
+    assert!(list_songs(&fixture.device).unwrap().songs.is_empty());
+    fixture.add_all(&requests).unwrap();
+    assert_consistent(&fixture.device);
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_removal_brings_the_files_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = Fixture::new();
+    for title in ["A", "B"] {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), song(title, "Artist", "Album"));
+        fixture.add(&mp3, None).unwrap();
+    }
+    let ids = fixture.ids(&["A", "B"]);
+    // 지울 수 없게 열어 두어, DB를 다 쓴 뒤 음악 파일을 지울 때 실패하게 한다.
+    let path = fixture.device.music_dir().join(fixture.song("B").location);
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap();
+    let before = fixture.device_contents();
+    let result = remove_songs(&fixture.device, &ids, &fixture.new_backup_dir());
+    let after = fixture.device_contents();
+    drop(held);
+    let error = result.unwrap_err();
+    assert!(matches!(error, Error::RolledBack { .. }), "{error}");
+    assert!(after == before, "기기가 처음 상태와 다르다");
+}
+
+#[test]
+fn removes_a_song_whose_file_is_missing() {
+    let fixture = Fixture::new();
+    let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
+    let added = fixture.add(&mp3, None).unwrap();
+    fs::remove_file(added.path).unwrap();
+    let ids = fixture.ids(&["Title"]);
+    remove_songs(&fixture.device, &ids, &fixture.new_backup_dir()).unwrap();
+    assert!(list_songs(&fixture.device).unwrap().songs.is_empty());
+    let error = remove_songs(&fixture.device, &ids, &fixture.new_backup_dir()).unwrap_err();
+    assert!(matches!(error, Error::SongNotFound), "{error}");
+}
+
+#[test]
+fn refuses_to_remove_files_outside_the_music_folder() {
+    let fixture = Fixture::new();
+    let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
+    fixture.add(&mp3, None).unwrap();
+    let ids = fixture.ids(&["Title"]);
+    let db = fixture.library("Locations.itdb");
+    db.execute("UPDATE location SET location = '../iTunes/iTunesCDB'", [])
+        .unwrap();
+    drop(db);
+    let path = fixture.device.library_dir().join("Locations.itdb");
+    let cbk = crate::signature::sign_locations(&fs::read(&path).unwrap(), &ID, &[0; 23]);
+    fs::write(path.with_extension("itdb.cbk"), cbk).unwrap();
+
+    let before = fixture.device_contents();
+    assert!(remove_songs(&fixture.device, &ids, &fixture.new_backup_dir()).is_err());
+    assert!(fixture.device_contents() == before);
+}
+
+#[test]
+fn creates_edits_and_deletes_playlists() {
+    let fixture = Fixture::new();
+    for title in ["A", "B", "C"] {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), song(title, "Artist", "Album"));
+        fixture.add(&mp3, None).unwrap();
+    }
+    assert!(
+        fixture.playlists().is_empty(),
+        "전체 곡 목록은 빼고 보여 준다"
+    );
+    let edit =
+        |edits: &[PlaylistEdit]| edit_playlists(&fixture.device, edits, &fixture.new_backup_dir());
+    let ids = fixture.ids(&["C", "A", "B"]);
+    edit(&[
+        PlaylistEdit::Create {
+            name: " 운동할 때 ".into(),
+            songs: ids.clone(),
+        },
+        PlaylistEdit::Create {
+            name: "Morning".into(),
+            songs: vec![],
+        },
+    ])
+    .unwrap();
+    assert_consistent(&fixture.device);
+    let playlists = fixture.playlists();
+    let names: Vec<_> = playlists.iter().map(|list| &list.name[..]).collect();
+    assert_eq!(names, ["Morning", "운동할 때"]);
+    assert_eq!(playlists[1].songs, ids);
+    assert!(playlists.iter().all(|list| list.editable));
+    let shown = "SELECT play_order FROM container_ui";
+    assert_eq!(fixture.dynamic_numbers(shown), [1, 1]);
+    let orders = "SELECT name_order FROM container ORDER BY pid = 50 DESC, name";
+    assert_eq!(fixture.library_numbers(orders), [100, 200, 300]);
+
+    edit(&[
+        PlaylistEdit::Update {
+            id: playlists[1].id,
+            name: "Exercise".into(),
+            songs: vec![ids[2], ids[0]],
+        },
+        PlaylistEdit::Delete {
+            id: playlists[0].id,
+        },
+    ])
+    .unwrap();
+    assert_consistent(&fixture.device);
+    let changed = fixture.playlists();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, playlists[1].id);
+    assert_eq!(changed[0].name, "Exercise");
+    assert_eq!(changed[0].songs, [ids[2], ids[0]]);
+    assert_eq!(fixture.dynamic_numbers(shown), [1]);
+    assert_eq!(list_songs(&fixture.device).unwrap().songs.len(), 3);
+
+    // 전체 곡 목록과 스마트 재생목록, 없는 곡, 빈 이름은 거절한다.
+    let db = fixture.library("Library.itdb");
+    db.execute(
+        "INSERT INTO container (pid, name, name_order, smart_criteria)
+         VALUES (60, 'Smart', 900, x'00')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    assert!(!fixture.playlists()[1].editable);
+    let id = changed[0].id;
+    for (id, name, songs) in [
+        (50, "x", vec![]),
+        (60, "x", vec![]),
+        (id, " ", vec![]),
+        (id, "x", vec![1]),
+    ] {
+        let name = name.to_owned();
+        assert!(edit(&[PlaylistEdit::Update { id, name, songs }]).is_err());
+    }
+    assert_eq!(fixture.playlists()[0], changed[0]);
+}
+
+/// 실제 기기의 백업에서 곡을 지우고, 사진을 채우고, 재생목록을 만든다. 사본에만 쓴다.
+#[test]
+#[ignore = "실제 아이팟의 백업이 필요하다"]
+fn edits_songs_of_a_real_backup() {
+    let backup = std::env::var("MYOLDIPOD_BACKUP").expect("MYOLDIPOD_BACKUP에 백업 폴더를 적는다");
+    let fixture = Fixture::from_backup(Path::new(&backup));
+    let listing = list_songs(&fixture.device).unwrap();
+    let before = rows_without_order(&fixture.library("Library.itdb"));
+    let cover = Cover::decode(&png(300, 200, [0, 0, 255])).unwrap();
+
+    let without: Vec<_> = listing
+        .songs
+        .iter()
+        .filter(|song| !song.has_artwork)
+        .collect();
+    let covers: Vec<_> = without.iter().map(|song| (song.id, &cover)).collect();
+    set_covers(&fixture.device, &covers, &fixture.new_backup_dir()).unwrap();
+    assert_consistent(&fixture.device);
+    let mut expected = listing.songs.clone();
+    for song in &mut expected {
+        song.has_artwork = true;
+    }
+    assert_eq!(list_songs(&fixture.device).unwrap().songs, expected);
+    let images = fixture.images();
+    assert_eq!(images.last().unwrap().1 as usize, covers.len());
+
+    let songs: Vec<i64> = listing
+        .songs
+        .iter()
+        .step_by(7)
+        .map(|song| song.id)
+        .collect();
+    let create = PlaylistEdit::Create {
+        name: "새 목록".into(),
+        songs: songs.clone(),
+    };
+    edit_playlists(&fixture.device, &[create], &fixture.new_backup_dir()).unwrap();
+    assert_consistent(&fixture.device);
+    let playlists = fixture.playlists();
+    assert_eq!(playlists.len(), listing.playlists.len() + 1);
+    assert!(playlists.iter().any(|list| list.songs == songs));
+
+    // 세 곡마다 하나씩 지운다. 나머지는 순서도 내용도 그대로다.
+    let is_removed = |index: usize| index.is_multiple_of(3);
+    let removed: Vec<i64> = (0..listing.songs.len())
+        .filter(|&index| is_removed(index))
+        .map(|index| listing.songs[index].id)
+        .collect();
+    remove_songs(&fixture.device, &removed, &fixture.new_backup_dir()).unwrap();
+    assert_consistent(&fixture.device);
+    let kept: Vec<_> = expected
+        .into_iter()
+        .filter(|song| !removed.contains(&song.id))
+        .collect();
+    assert_eq!(list_songs(&fixture.device).unwrap().songs, kept);
+    let db = fixture.library("Library.itdb");
+    assert_eq!(rows_without_order(&db).len(), before.len() - removed.len());
+    drop(db);
+
+    let all: Vec<i64> = kept.iter().map(|song| song.id).collect();
+    remove_songs(&fixture.device, &all, &fixture.new_backup_dir()).unwrap();
+    assert_consistent(&fixture.device);
+    let size = numbers(
+        &fixture.library("Library.itdb"),
+        "SELECT size FROM track_size_calc WHERE kind = 'audio'",
+    );
+    assert_eq!(size, [0]);
 }
 
 /// 실제 기기의 백업에 곡을 넣어 본다. 사본에만 쓴다.

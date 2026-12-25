@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use eframe::egui;
 use ipod_core::{
-    Backup, BackupStore, Cover, Device, Error, Listing, Progress, RestoreReport, SongToAdd,
-    add_songs, list_songs,
+    Backup, BackupStore, Cover, Device, Error, Listing, PlaylistEdit, Progress, RestoreReport,
+    SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs, remove_songs, set_covers,
 };
 
+use crate::app::CoverTarget;
 use crate::covers::{Album, CoverSearch, ImageSize};
 use crate::queue::{ReadSong, ReadySong, SongReader};
 
@@ -37,7 +38,14 @@ pub enum Message {
     Added(Result<Vec<u64>, String>),
     BackedUp(Result<PathBuf, String>),
     Restored(Result<RestoreReport, String>),
-    CoverFile(Vec<u64>, Result<Arc<Cover>, String>),
+    /// 사진을 넣은 곡 수.
+    CoversWritten(Result<usize, String>),
+    /// 지운 곡 수.
+    SongsRemoved(Result<usize, String>),
+    PlaylistsSaved(Result<(), String>),
+    /// 음악 파일 안에서 찾은 사진과 그 사진이 들어 있던 곡들.
+    EmbeddedCovers(Vec<(Arc<Cover>, Vec<i64>)>),
+    CoverFile(CoverTarget, Result<Arc<Cover>, String>),
     AlbumsFound(u64, Result<Vec<Album>, String>),
     CoverImage {
         generation: u64,
@@ -58,6 +66,8 @@ pub struct Library {
 pub struct BackupInfo {
     pub dir: PathBuf,
     pub size: u64,
+    /// 음악 파일이 담긴 곡 수.
+    pub songs: usize,
 }
 
 impl BackupInfo {
@@ -131,6 +141,7 @@ impl Worker {
             let info = |backup: Backup| BackupInfo {
                 dir: backup.dir().to_owned(),
                 size: backup.total_size(),
+                songs: backup.song_count(),
             };
             let backups = store
                 .list(&device)
@@ -177,6 +188,74 @@ impl Worker {
         });
     }
 
+    pub fn write_covers(&self, device: &Device, covers: Vec<(i64, Arc<Cover>)>) {
+        let device = device.clone();
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let covers: Vec<_> = covers
+                .iter()
+                .map(|(song, cover)| (*song, &**cover))
+                .collect();
+            let result = set_covers(&device, &covers, &store.new_dir("_사진전"));
+            outbox.send(Message::CoversWritten(
+                result
+                    .map(|()| covers.len())
+                    .map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    pub fn remove_songs(&self, device: &Device, songs: Vec<i64>) {
+        let device = device.clone();
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let result = remove_songs(&device, &songs, &store.new_dir("_삭제전"));
+            outbox.send(Message::SongsRemoved(
+                result
+                    .map(|()| songs.len())
+                    .map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    pub fn save_playlists(&self, device: &Device, edits: Vec<PlaylistEdit>) {
+        let device = device.clone();
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let result = edit_playlists(&device, &edits, &store.new_dir("_재생목록전"));
+            outbox.send(Message::PlaylistsSaved(
+                result.map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    /// 아이팟에 있는 음악 파일 안의 사진을 찾는다. `songs`는 (곡 번호, 파일 위치)다.
+    pub fn read_embedded_covers(&self, device: &Device, songs: Vec<(i64, String)>) {
+        let device = device.clone();
+        self.spawn(move |outbox| {
+            let mut found: Vec<(Arc<Cover>, Vec<i64>)> = Vec::new();
+            for (index, (song, location)) in songs.iter().enumerate() {
+                let label = format!(
+                    "음악 파일에서 사진을 찾는 중… {}/{}",
+                    index + 1,
+                    songs.len()
+                );
+                let fraction = index as f32 / songs.len() as f32;
+                if !outbox.send(Message::Progress(label, Some(fraction))) {
+                    return;
+                }
+                let Some(cover) = embedded_cover(&device, location) else {
+                    continue;
+                };
+                match found.iter_mut().find(|(known, _)| **known == cover) {
+                    Some((_, songs)) => songs.push(*song),
+                    None => found.push((Arc::new(cover), vec![*song])),
+                }
+            }
+            outbox.send(Message::EmbeddedCovers(found));
+        });
+    }
+
     pub fn back_up(&self, device: &Device) {
         let device = device.clone();
         let store = self.backups.clone();
@@ -198,19 +277,19 @@ impl Worker {
                 let backup = Backup::open(&dir)?;
                 backup.verify()?;
                 Backup::create(&device, &store.new_dir("_복원전"))?;
-                backup.restore(&device)
+                store.restore(&backup, &device)
             };
             let report = restore().map_err(|error| error.to_string());
             outbox.send(Message::Restored(report));
         });
     }
 
-    pub fn read_cover_file(&self, songs: Vec<u64>, path: PathBuf) {
+    pub fn read_cover_file(&self, target: CoverTarget, path: PathBuf) {
         self.spawn(move |outbox| {
             let cover = std::fs::read(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))
                 .and_then(|bytes| Cover::decode(&bytes).map_err(|error| error.to_string()));
-            outbox.send(Message::CoverFile(songs, cover.map(Arc::new)));
+            outbox.send(Message::CoverFile(target, cover.map(Arc::new)));
         });
     }
 

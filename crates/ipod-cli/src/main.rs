@@ -184,8 +184,11 @@ fn add(path: &Path, cover: Option<&Path>) -> Result<()> {
 }
 
 fn default_backup_dir(suffix: &str) -> Result<PathBuf> {
-    let store = BackupStore::in_home().ok_or("사용자 폴더를 찾지 못했습니다")?;
-    Ok(store.new_dir(suffix))
+    Ok(backup_store()?.new_dir(suffix))
+}
+
+fn backup_store() -> Result<BackupStore> {
+    Ok(BackupStore::in_home().ok_or("사용자 폴더를 찾지 못했습니다")?)
 }
 
 fn backup(dir: &Path) -> Result<()> {
@@ -221,7 +224,7 @@ fn restore(dir: &Path) -> Result<()> {
     }
 
     create_backup(&device, &default_backup_dir("_복원전")?)?;
-    let report = backup.restore(&device)?;
+    let report = backup_store()?.restore(&backup, &device)?;
     println!(
         "복원했습니다: 쓴 파일 {}개, 지운 파일 {}개, 그대로인 파일 {}개",
         report.written, report.removed, report.unchanged

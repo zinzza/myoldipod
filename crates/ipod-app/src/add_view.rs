@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Layout, Rect, RichText, Sense, UiBuilder, Vec2, pos2, vec2,
 };
 
-use crate::app::{App, Connection, FileDialog};
+use crate::app::{App, Connection, CoverTarget, FileDialog};
 use crate::covers::search_name;
 use crate::queue::{KnownSongs, QueuedSong};
 use crate::theme;
@@ -363,9 +363,11 @@ fn details(app: &mut App, ui: &mut egui::Ui) {
                 artist => artist.to_owned(),
             };
             let album = search_name(&fields.album).to_owned();
-            app.open_picker(same_album, artist, album);
+            app.open_picker(CoverTarget::Queue(same_album), artist, album);
         }
-        Some(DetailAction::PickCover) => app.open_dialog(FileDialog::Cover(same_album)),
+        Some(DetailAction::PickCover) => {
+            app.open_dialog(FileDialog::Cover(CoverTarget::Queue(same_album)));
+        }
         Some(DetailAction::ClearCover) => app.queue.set_art(&same_album, None),
         Some(DetailAction::CopyToFolder) => {
             for id in same_folder {

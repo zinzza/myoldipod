@@ -1,4 +1,4 @@
-//! 기기의 DB와 앨범 사진을 PC에 백업하고 되돌린다. 음악 파일은 대상이 아니다.
+//! 기기의 DB와 앨범 사진을 PC에 백업하고 되돌린다. 음악 파일은 지울 때만 함께 담는다.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
+use crate::device::MUSIC_DIR;
+use crate::remove::is_song_location;
 use crate::{Device, Error, FileContext};
 
 const MANIFEST_NAME: &str = "manifest.json";
@@ -50,6 +52,15 @@ impl Backup {
     ///
     /// 도중에 실패하면 `dir`은 만들어지지 않고 `dir.partial`만 남는다.
     pub fn create(device: &Device, dir: &Path) -> Result<Self, Error> {
+        Self::create_with_music(device, dir, &[])
+    }
+
+    /// 곧 지울 음악 파일도 함께 백업한다. `music`은 `Music` 폴더 기준 경로다.
+    pub(crate) fn create_with_music(
+        device: &Device,
+        dir: &Path,
+        music: &[String],
+    ) -> Result<Self, Error> {
         if dir.exists() {
             return Err(Error::BackupExists(dir.to_owned()));
         }
@@ -58,13 +69,18 @@ impl Backup {
         let partial = PathBuf::from(partial);
         fs::create_dir_all(&partial).at(&partial)?;
 
+        let databases = list_files(device.root())?;
+        if databases.is_empty() {
+            return Err(Error::Format("기기에서 백업할 DB를 찾지 못했습니다"));
+        }
+        // 되돌릴 때 DB가 없는 파일을 가리키지 않도록 음악을 앞에 둔다.
+        let music = music
+            .iter()
+            .map(|location| format!("{MUSIC_DIR}/{location}"));
         let mut files = Vec::new();
-        for path in list_files(device.root())? {
+        for path in music.chain(databases) {
             let (size, sha1) = copy(&device.root().join(&path), &partial.join(&path))?;
             files.push(FileEntry { path, size, sha1 });
-        }
-        if files.is_empty() {
-            return Err(Error::Format("기기에서 백업할 DB를 찾지 못했습니다"));
         }
 
         let manifest = Manifest {
@@ -135,7 +151,26 @@ impl Backup {
         Ok(())
     }
 
-    /// 백업을 기기에 되돌린다. 백업 대상 폴더에 새로 생긴 파일은 지운다.
+    /// 백업에 담긴 음악 파일의 (`Music` 폴더 기준 경로, 크기).
+    pub(crate) fn music(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.manifest.files.iter().filter_map(|file| {
+            let location = file.path.strip_prefix(MUSIC_DIR)?.strip_prefix('/')?;
+            Some((location, file.size))
+        })
+    }
+
+    /// 백업에 담긴 음악 파일의 수.
+    pub fn song_count(&self) -> usize {
+        self.music().count()
+    }
+
+    /// 백업에 담긴 음악 파일 하나를 기기에 되돌린다.
+    pub(crate) fn restore_music(&self, device: &Device, location: &str) -> Result<(), Error> {
+        let path = format!("{MUSIC_DIR}/{location}");
+        install(&self.dir.join(&path), &device.root().join(&path))
+    }
+
+    /// 백업을 기기에 되돌린다. DB와 앨범 사진 폴더에 새로 생긴 파일은 지운다.
     ///
     /// 백업 전체를 먼저 검사하므로, 다른 기기의 백업이거나 손상됐으면 아무것도 쓰지 않는다.
     pub fn restore(&self, device: &Device) -> Result<RestoreReport, Error> {
@@ -186,6 +221,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn is_backed_up(path: &str) -> bool {
+    if let Some(location) = path.strip_prefix(MUSIC_DIR) {
+        return location.strip_prefix('/').is_some_and(is_song_location);
+    }
     let normal = |component| matches!(component, Component::Normal(_));
     Path::new(path).components().all(normal)
         && BACKED_UP_DIRS.iter().any(|dir| {
