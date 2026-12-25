@@ -2,9 +2,7 @@
 
 use std::collections::HashSet;
 
-use ipod_core::{Playlist, PlaylistEdit};
-
-const NEW_NAME: &str = "새 재생목록";
+use ipod_core::{Playlist, PlaylistEdit, tr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -24,6 +22,8 @@ pub struct Playlists {
     deleted: Vec<i64>,
     next_key: u64,
     pub selected: Option<u64>,
+    /// 고른 재생목록에서 고른 곡의 자리.
+    pub selected_song: Option<usize>,
     /// 저장한 뒤 아이팟의 목록을 다시 읽기를 기다린다.
     is_outdated: bool,
 }
@@ -104,10 +104,11 @@ impl Playlists {
     /// 빈 재생목록을 만들어 고르고, 그 번호를 돌려준다.
     pub fn create(&mut self) -> u64 {
         let is_used = |name: &str| self.drafts.iter().any(|draft| draft.name == name);
-        let mut name = NEW_NAME.to_owned();
+        let base = tr!("New playlist", "새 재생목록");
+        let mut name = base.to_owned();
         let mut number = 2;
         while is_used(&name) {
-            name = format!("{NEW_NAME} {number}");
+            name = format!("{base} {number}");
             number += 1;
         }
         let key = self.new_key();
@@ -192,7 +193,11 @@ impl Draft {
 
 #[cfg(test)]
 mod tests {
+    use ipod_core::Language;
+
     use super::*;
+
+    const NEW_NAME: &str = "새 재생목록";
 
     fn playlist(id: i64, name: &str, songs: &[i64]) -> Playlist {
         Playlist {
@@ -205,6 +210,7 @@ mod tests {
 
     #[test]
     fn collects_only_changed_playlists() {
+        Language::Korean.apply();
         let songs = HashSet::from([1, 2, 3]);
         let mut playlists = Playlists::default();
         let on_ipod = [

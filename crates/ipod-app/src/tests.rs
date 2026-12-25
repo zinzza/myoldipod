@@ -1,6 +1,6 @@
 //! 가짜 아이팟과 가짜 검색 서버로 앱 전체를 움직여 본다.
 //!
-//! `MYOLDIPOD_SCREENSHOTS=<폴더>`를 정하면 화면을 그림으로 저장한다.
+//! `MYOLDIPOD_SCREENSHOTS=<폴더>`를 정하면 화면을 그림으로 저장한다. `MYOLDIPOD_LIGHT`도 정하면 밝은 테마로 본다.
 
 use std::fs;
 use std::io::Cursor;
@@ -13,14 +13,71 @@ use eframe::egui::{self, DroppedFile, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ipod_core::{
-    BackupStore, Cover, Device, Mp3, Playlist, SongEntry, SongToAdd, add_songs, list_songs, testing,
+    BackupStore, Cover, Device, Language, Mp3, Playlist, SongEntry, SongToAdd, add_songs,
+    list_songs, testing,
 };
 use tempfile::TempDir;
 
 use crate::app::App;
 use crate::covers::tests::{FakeServer, TWO_ALBUMS, apple_album};
+use crate::playback::Sound;
 use crate::queue::{Dropped, sort_dropped};
 use crate::work::Services;
+
+/// 소리를 내는 대신 시킨 일을 적어 둔다.
+#[derive(Clone, Default)]
+struct FakeSpeaker(Arc<Mutex<Heard>>);
+
+#[derive(Default)]
+struct Heard {
+    songs: Vec<Vec<u8>>,
+    is_paused: bool,
+    is_finished: bool,
+    position: Duration,
+    volume: f32,
+}
+
+impl FakeSpeaker {
+    fn heard(&self) -> std::sync::MutexGuard<'_, Heard> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl FakeSpeaker {
+    fn play(&self, mp3: Vec<u8>) -> Box<dyn Sound> {
+        let mut heard = self.heard();
+        let mut songs = std::mem::take(&mut heard.songs);
+        songs.push(mp3);
+        *heard = Heard {
+            songs,
+            ..Default::default()
+        };
+        drop(heard);
+        Box::new(self.clone())
+    }
+}
+
+impl Sound for FakeSpeaker {
+    fn set_paused(&self, paused: bool) {
+        self.heard().is_paused = paused;
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.heard().volume = volume;
+    }
+
+    fn seek(&self, position: Duration) {
+        self.heard().position = position;
+    }
+
+    fn position(&self) -> Duration {
+        self.heard().position
+    }
+
+    fn is_finished(&self) -> bool {
+        self.heard().is_finished
+    }
+}
 
 struct Fixture {
     temp: TempDir,
@@ -30,11 +87,22 @@ struct Fixture {
     server: FakeServer,
     /// 다른 프로그램에서 복사한 그림(PNG).
     clipboard: Arc<Mutex<Option<Vec<u8>>>>,
+    speaker: FakeSpeaker,
     window: Vec2,
+}
+
+/// 영어 화면을 따로 돌아보는 프로세스인지.
+fn is_english() -> bool {
+    std::env::var("MYOLDIPOD_LANG").is_ok_and(|language| language == "en")
 }
 
 impl Fixture {
     fn new() -> Self {
+        // 언어는 프로세스 전체에 하나라서 테스트마다 다르게 정할 수 없다.
+        match is_english() {
+            true => Language::English.apply(),
+            false => Language::Korean.apply(),
+        }
         let temp = TempDir::new().unwrap();
         let device = testing::empty_nano(&temp.path().join("ipod"), [7; 8]);
         let server = FakeServer::start(|path| match path {
@@ -51,21 +119,28 @@ impl Fixture {
             temp,
             server,
             clipboard: Arc::default(),
-            window: vec2(1080.0, 720.0),
+            speaker: FakeSpeaker::default(),
+            window: vec2(1180.0, 760.0),
         }
     }
 
     fn app(&self) -> Harness<'static, App> {
         let connected = self.connected.clone();
         let clipboard = self.clipboard.clone();
+        let speaker = self.speaker.clone();
         let services = Services {
             find_devices: Box::new(move || Ok(connected.lock().unwrap().clone())),
             backups: BackupStore::new(self.temp.path().join("backups")),
             covers: self.server.search(),
             clipboard: Box::new(move || Cover::decode(clipboard.lock().unwrap().as_ref()?).ok()),
+            speaker: Box::new(move |mp3| Ok(speaker.play(mp3))),
         };
         Harness::builder()
             .with_size(self.window)
+            .with_theme(match std::env::var_os("MYOLDIPOD_LIGHT") {
+                Some(_) => egui::Theme::Light,
+                None => egui::Theme::Dark,
+            })
             .build_eframe(|creation| App::new(&creation.egui_ctx, services))
     }
 
@@ -265,7 +340,7 @@ fn searches_and_chooses_a_cover() {
     wait_enabled(&mut app, "이 표지 쓰기");
     assert_eq!(top(&app, "이 표지 쓰기"), before);
     screenshot(&mut app, "5-표지-고르기");
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1080.0, 720.0));
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1180.0, 760.0));
     for label in ["표지 고르기", "이 표지 쓰기"] {
         assert!(
             window.contains_rect(app.get_by_label(label).rect()),
@@ -461,7 +536,7 @@ fn backs_up_and_restores() {
     wait_for(&mut app, "복원했습니다");
     assert!(fixture.songs().is_empty());
     wait(&mut app, "복원 전 백업", |app| {
-        app.query_all_by_label_contains("_복원전 복원").count() == 1
+        app.query_all_by_label_contains("복원하기 전 20").count() == 1
     });
 }
 
@@ -612,7 +687,7 @@ fn removes_songs_and_brings_them_back() {
     click(&mut app, "백업");
     wait_for(&mut app, "지운 2곡의 음악 파일 포함");
     screenshot(&mut app, "12-삭제한-뒤의-백업");
-    app.get_by_label_contains("_삭제전 복원").click();
+    app.get_by_label_contains("곡 지우기 전 20").click();
     app.run_steps(3);
     click(&mut app, "되돌리기");
     wait_for(&mut app, "복원했습니다");
@@ -690,6 +765,365 @@ fn makes_and_edits_a_playlist() {
     assert!(playlists().is_empty());
 }
 
+/// 진짜 마우스처럼 가리키고 누른다.
+fn press(app: &mut Harness<App>, place: egui::Pos2) {
+    app.hover_at(place);
+    app.drag_at(place);
+    app.drop_at(place);
+    app.run_steps(3);
+}
+
+fn key(app: &mut Harness<App>, key: egui::Key) {
+    app.key_press(key);
+    app.run_steps(3);
+}
+
+/// 아이팟 곡 목록에서 고른 곡들의 제목.
+fn selected(app: &Harness<App>, count: usize) -> Vec<String> {
+    let app = app.state();
+    let Some(Ok(library)) = &app.connected().unwrap().library else {
+        panic!("곡 목록을 읽지 않았다");
+    };
+    let songs = library.listing.songs.iter();
+    let chosen: Vec<String> = songs
+        .filter(|song| app.selection.contains(song.id))
+        .map(|song| song.title.clone())
+        .collect();
+    assert_eq!(chosen.len(), count, "{chosen:?}");
+    chosen
+}
+
+#[test]
+fn moves_through_the_song_list_with_the_keyboard() {
+    use egui::{Key, Modifiers};
+    let fixture = Fixture::new();
+    let titles: Vec<String> = (0..60).map(|i| format!("곡 {i:02}")).collect();
+    let songs: Vec<_> = titles.iter().map(|t| (&t[..], "가수", "앨범")).collect();
+    let mut app = library_app(&fixture, &songs);
+
+    key(&mut app, Key::ArrowDown);
+    assert_eq!(selected(&app, 1), ["곡 00"], "처음에는 첫 곡을 고른다");
+    key(&mut app, Key::ArrowDown);
+    key(&mut app, Key::ArrowDown);
+    key(&mut app, Key::ArrowUp);
+    assert_eq!(selected(&app, 1), ["곡 01"]);
+    key(&mut app, Key::End);
+    assert_eq!(selected(&app, 1), ["곡 59"]);
+    app.run_steps(30);
+    // 고른 곡이 보이게 목록이 움직인다.
+    let window = app.ctx.content_rect();
+    assert!(window.contains_rect(app.get_by_label("곡 59").rect()));
+    assert!(app.query_by_label("곡 01").is_none());
+    key(&mut app, Key::PageUp);
+    let page_up = selected(&app, 1).remove(0);
+    assert!(("곡 40"..="곡 55").contains(&&page_up[..]), "{page_up}");
+    key(&mut app, Key::PageDown);
+    assert_eq!(selected(&app, 1), ["곡 59"]);
+    key(&mut app, Key::Home);
+    app.run_steps(30);
+    assert_eq!(selected(&app, 1), ["곡 00"]);
+    assert!(window.contains_rect(app.get_by_label("곡 00").rect()));
+
+    // Shift를 누르면 이어서 고른다.
+    app.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    app.run_steps(3);
+    app.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    app.run_steps(3);
+    assert_eq!(selected(&app, 3), ["곡 00", "곡 01", "곡 02"]);
+    screenshot(&mut app, "22-키보드로-고르기");
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.run_steps(3);
+    selected(&app, 60);
+
+    // 찾는 칸에서 아래로 내려가면 찾은 곡을 고르고, Home은 글자 사이를 움직인다.
+    app.get_by_label("찾기").focus();
+    app.step();
+    app.get_by_label("찾기").type_text("곡 3");
+    app.run_steps(3);
+    key(&mut app, Key::Home);
+    selected(&app, 60);
+    key(&mut app, Key::ArrowDown);
+    assert_eq!(selected(&app, 1), ["곡 30"]);
+    key(&mut app, Key::End);
+    assert_eq!(selected(&app, 1), ["곡 39"]);
+}
+
+#[test]
+fn deletes_with_the_keyboard_after_using_other_controls() {
+    use egui::Key;
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    key(&mut app, Key::Delete);
+    assert!(app.query_by_label("지울 곡을 먼저 골라 주세요.").is_some());
+
+    // v0.2.1에서는 단추나 체크 상자에 초점이 있으면 Delete가 듣지 않았다.
+    let row = app.get_by_label("B").rect().center();
+    press(&mut app, row);
+    key(&mut app, Key::Tab);
+    assert!(app.ctx.memory(|memory| memory.focused().is_some()));
+    key(&mut app, Key::Delete);
+    assert!(app.query_by_label("아이팟에서 1곡을 지울까요?").is_some());
+    // 확인하는 창이 떠 있는 동안에는 뒤의 목록이 움직이지 않는다.
+    key(&mut app, Key::ArrowDown);
+    assert_eq!(selected(&app, 1), ["B"]);
+    click(&mut app, "취소");
+
+    // 글자를 입력하는 중에는 글자만 지운다.
+    app.get_by_label("찾기").focus();
+    app.run_steps(2);
+    key(&mut app, Key::Delete);
+    assert!(app.query_by_label_contains("지울까요?").is_none());
+
+    key(&mut app, Key::ArrowDown);
+    assert_eq!(
+        selected(&app, 1),
+        ["C"],
+        "초점이 있던 곳과 상관없이 움직인다"
+    );
+    key(&mut app, Key::Delete);
+    click(&mut app, "지우기");
+    wait_for(&mut app, "1곡을 지웠습니다");
+    assert_eq!(fixture.songs().len(), 3);
+}
+
+#[test]
+fn moves_through_the_other_lists_with_the_keyboard() {
+    use egui::Key;
+    let fixture = Fixture::new();
+    let songs = ["1.mp3", "2.mp3", "3.mp3"].map(|name| fixture.mp3(name, name, "가수", "앨범"));
+    let mut app = library_app(&fixture, &SONGS);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    app.run_steps(3);
+    click(&mut app, "재생목록에 넣기");
+    click(&mut app, "새 재생목록에 넣기");
+    click(&mut app, "재생목록");
+    let list = |app: &Harness<App>| {
+        let playlists = &app.state().playlists;
+        (playlists.selected_song, playlists.drafts()[0].songs.len())
+    };
+    key(&mut app, Key::End);
+    assert_eq!(list(&app), (Some(3), 4));
+    key(&mut app, Key::Delete);
+    assert_eq!(
+        list(&app),
+        (Some(2), 3),
+        "아이팟의 곡이 아니라 목록에서 뺀다"
+    );
+    key(&mut app, Key::Home);
+    key(&mut app, Key::ArrowDown);
+    assert_eq!(list(&app), (Some(1), 3));
+    assert_eq!(fixture.songs().len(), 4);
+
+    drop_files(&mut app, &[&songs[0], &songs[1], &songs[2]]);
+    wait(&mut app, "세 곡", |app| {
+        app.state().queue.songs().len() == 3
+    });
+    let title = |app: &Harness<App>| {
+        let song = app.state().queue.selected_song().unwrap();
+        song.fields.title.clone()
+    };
+    key(&mut app, Key::End);
+    assert_eq!(title(&app), "3.mp3");
+    key(&mut app, Key::ArrowUp);
+    key(&mut app, Key::Delete);
+    assert_eq!(title(&app), "3.mp3");
+    assert_eq!(app.state().queue.songs().len(), 2);
+}
+
+#[test]
+fn plays_songs() {
+    use egui::Key;
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let speaker = fixture.speaker.clone();
+    let on_ipod = |title: &str| {
+        let song = fixture.songs().into_iter().find(|song| song.title == title);
+        fs::read(fixture.device.music_dir().join(song.unwrap().location)).unwrap()
+    };
+    assert!(app.query_by_label("재생 위치").is_none());
+    click(&mut app, "재생 B");
+    wait_for(&mut app, "일시 정지 B");
+    assert_eq!(speaker.heard().songs[0][..], on_ipod("B")[..]);
+    assert!(app.query_by_label("재생 위치").is_some());
+    screenshot(&mut app, "23-재생");
+
+    // 스페이스 키와 단추로 멈추고 이어 간다.
+    key(&mut app, Key::Space);
+    assert!(speaker.heard().is_paused);
+    click(&mut app, "재생 B");
+    assert!(!speaker.heard().is_paused);
+    click(&mut app, "일시 정지");
+    assert!(speaker.heard().is_paused);
+    assert_eq!(speaker.heard().songs.len(), 1);
+
+    // 막대를 눌러 가운데로 옮긴다.
+    let bar = app.get_by_label("재생 위치").rect().center();
+    press(&mut app, bar);
+    let length = fixture.songs()[1].duration_ms as f32 / 1000.0;
+    let position = speaker.heard().position.as_secs_f32();
+    assert!(
+        (position - length / 2.0).abs() < length * 0.05,
+        "{position}"
+    );
+    let quiet = app.get_by_label("음량").rect().left_center() + vec2(7.0, 0.0);
+    press(&mut app, quiet);
+    assert!(speaker.heard().volume < 0.05);
+
+    // 다른 곡을 두 번 누르면 그 곡을 듣는다.
+    let pos = app.get_by_label("C").rect().center();
+    app.hover_at(pos);
+    for pressed in [true, false, true, false] {
+        app.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    app.step();
+    wait_for(&mut app, "일시 정지 C");
+    assert_eq!(speaker.heard().songs[1][..], on_ipod("C")[..]);
+    // 끝까지 들으면 멈추고, 다시 누르면 처음부터 듣는다.
+    speaker.heard().is_finished = true;
+    app.run_steps(3);
+    assert!(app.query_by_label("일시 정지").is_none());
+    key(&mut app, Key::Space);
+    wait_for(&mut app, "일시 정지 C");
+    assert_eq!(speaker.heard().songs.len(), 3);
+    click(&mut app, "재생 끝내기");
+    assert!(app.query_by_label("재생 위치").is_none());
+
+    // 넣기 전인 곡도 들을 수 있다.
+    let song = fixture.mp3("new.mp3", "New", "가수", "앨범");
+    drop_files(&mut app, &[&song]);
+    wait_for(&mut app, "아이팟에 1곡 넣기");
+    click(&mut app, "재생 New");
+    wait_for(&mut app, "일시 정지 New");
+    assert_eq!(speaker.heard().songs[3][..], fs::read(&song).unwrap()[..]);
+
+    // 읽을 수 없으면 까닭을 알린다.
+    fs::remove_dir_all(fixture.device.music_dir()).unwrap();
+    click(&mut app, "아이팟 곡 목록 (4)");
+    click(&mut app, "재생 A");
+    wait_for(&mut app, "곡을 재생하지 못했습니다");
+    assert!(app.query_by_label("재생 위치").is_none());
+}
+
+/// 화면에 보이는 모든 글자.
+fn texts(app: &Harness<App>) -> Vec<String> {
+    let nodes = app.root().children_recursive();
+    let texts = nodes.flat_map(|node| {
+        let node = node.accesskit_node();
+        [
+            node.label(),
+            node.value(),
+            node.placeholder().map(Into::into),
+        ]
+    });
+    texts.flatten().collect()
+}
+
+/// 영어 화면을 모두 돌아보며 한글이 섞이지 않았는지 본다.
+#[test]
+#[ignore = "언어를 바꿔야 해서 `shows_only_english`가 따로 실행한다"]
+fn english_tour() {
+    assert!(is_english(), "MYOLDIPOD_LANG=en이 필요하다");
+    let mut fixture = Fixture::new();
+    fixture.window = vec2(900.0, 600.0);
+    let check = |app: &mut Harness<App>, name: &str| {
+        screenshot(app, &format!("en-{name}"));
+        let is_hangul =
+            |c: char| ('\u{3131}'..='\u{318e}').contains(&c) || ('가'..='힣').contains(&c);
+        for text in texts(app) {
+            assert!(!text.contains(is_hangul), "{name}: {text}");
+        }
+    };
+    fixture.connected.lock().unwrap().clear();
+    let mut app = fixture.app();
+    wait_for(&mut app, "Connect your iPod nano");
+    check(&mut app, "disconnected");
+    for tab in ["Songs on iPod", "Playlists", "Backups"] {
+        click(&mut app, tab);
+        check(&mut app, &format!("disconnected {tab}"));
+    }
+    *fixture.connected.lock().unwrap() = vec![fixture.device.clone()];
+    wait_for(&mut app, "No backups yet");
+    check(&mut app, "no backups");
+    click(&mut app, "Songs on iPod");
+    wait_for(&mut app, "no songs on this iPod");
+    check(&mut app, "no songs");
+    click(&mut app, "Playlists");
+    check(&mut app, "no playlists");
+
+    let songs = ["One", "Two", "Three"].map(|title| {
+        let path = fixture.mp3(&format!("{title}.mp3"), title, "Band", "First");
+        testing::write_mp3(&path, title, "Band", "First");
+        path
+    });
+    let broken = fixture.temp.path().join("broken.mp3");
+    fs::write(&broken, "not an mp3").unwrap();
+    drop_files(&mut app, &[&songs[0], &songs[1], &songs[2], &broken]);
+    wait_for(&mut app, "Skipped broken.mp3");
+    wait_for(&mut app, "Add 3 songs to iPod");
+    check(&mut app, "queue");
+    click(&mut app, "Find cover");
+    wait_enabled(&mut app, "DJ & DOC - First");
+    click(&mut app, "DJ & DOC - First");
+    wait_enabled(&mut app, "Use this cover");
+    click(&mut app, "Paste picture");
+    wait_for(&mut app, "There is no copied picture");
+    check(&mut app, "covers");
+    click(&mut app, "Use this cover");
+    click(&mut app, "Add 3 songs to iPod");
+    wait_for(&mut app, "Added 3 songs.");
+    wait_for(&mut app, "Songs on iPod (3)");
+    check(&mut app, "added");
+
+    click(&mut app, "Songs on iPod (3)");
+    click(&mut app, "Play One");
+    wait_for(&mut app, "Pause One");
+    click(&mut app, "One");
+    check(&mut app, "library");
+    click(&mut app, "Add to playlist");
+    check(&mut app, "playlist menu");
+    click(&mut app, "To a new playlist");
+    check(&mut app, "added to a playlist");
+    click(&mut app, "Playlists");
+    check(&mut app, "playlist");
+    click(&mut app, "Save to iPod");
+    wait_for(&mut app, "Playlists saved");
+    check(&mut app, "playlist saved");
+    click(&mut app, "Songs on iPod (3)");
+    click(&mut app, "Delete…");
+    check(&mut app, "delete");
+    click(&mut app, "Delete");
+    wait_for(&mut app, "Deleted 1 song.");
+    wait_for(&mut app, "Songs on iPod (2)");
+    click(&mut app, "Backups");
+    wait_for(&mut app, "includes 1 deleted song");
+    check(&mut app, "backups");
+    app.get_by_label_contains("Restore Before deleting songs")
+        .click();
+    app.run_steps(3);
+    check(&mut app, "restore");
+    click(&mut app, "Restore");
+    wait_for(&mut app, "Restored.");
+    check(&mut app, "restored");
+}
+
+#[test]
+fn shows_only_english() {
+    let tour = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::english_tour", "--ignored"])
+        .env("MYOLDIPOD_LANG", "en")
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let output = text(&tour.stdout) + &text(&tour.stderr);
+    assert!(tour.status.success(), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+}
+
 /// 실제 기기 백업의 사본과 실제 음악 폴더로 움직여 본다. 사본에만 쓴다.
 ///
 /// `MYOLDIPOD_BACKUP`에 백업 폴더, `MYOLDIPOD_MUSIC`에 음악 폴더를 적는다.
@@ -746,7 +1180,7 @@ fn edits_a_real_library() {
     let mut fixture = Fixture::new();
     let root = fixture.temp.path().join("real");
     fixture.device = testing::nano_from_backup(&backup, &root);
-    fixture.window = vec2(820.0, 560.0);
+    fixture.window = vec2(900.0, 600.0);
     *fixture.connected.lock().unwrap() = vec![fixture.device.clone()];
     let before = fixture.songs();
     let mut app = fixture.app();
@@ -787,7 +1221,7 @@ fn edits_a_real_library() {
     screenshot(&mut app, "17-실제-재생목록-끝");
     let last = format!("{} 빼기", last.title);
     let last_row = app.get_by_label(&last);
-    assert!(last_row.rect().bottom() < 560.0 - 100.0);
+    assert!(last_row.rect().bottom() < 600.0 - 100.0);
     click(&mut app, "아이팟에 저장");
     wait_for(&mut app, "재생목록을 아이팟에 저장했습니다");
     wait(&mut app, "다시 읽기", |app| {

@@ -56,22 +56,23 @@ try {
     }
     # 라이선스 파일을 싣지 않은 라이브러리는 고를 수 있으면 Apache-2.0을 따르고, 그 전문을 한 번 싣는다
     $bare = $packages.Where({ $_.source -and -not (Get-ChildItem (Split-Path $_.manifest_path) -File | Where-Object Name -Match '^(LICEN[SC]E|COPYING|NOTICE|UNLICENSE)') })
-    $texts = [ordered]@{ 'Apache-2.0' = @('serde', 'LICENSE-APACHE'); 'BSL-1.0' = @('error-code', 'LICENSE') }
+    $texts = [ordered]@{ 'Apache-2.0' = @('serde', 'LICENSE-APACHE'); 'BSL-1.0' = @('error-code', 'LICENSE'); 'MPL-2.0' = @($null, 'scripts/MPL-2.0.txt') }
     foreach ($package in $bare) {
         if (-not ($texts.Keys | Where-Object { $package.license.Contains($_) })) { throw "$($package.name)의 라이선스 전문이 없습니다: $($package.license)" }
     }
     $fullTexts = foreach ($id in $texts.Keys) {
         $name, $file = $texts[$id]
-        $source = $packages.Where({ $_.name -eq $name })[0]
+        # 어느 라이브러리에도 전문이 없으면 이 저장소에 둔 것을 쓴다
+        $folder = $name ? (Split-Path $packages.Where({ $_.name -eq $name })[0].manifest_path) : $PWD
         $names = $bare.Where({ $_.license.Contains($id) }).name -join ', '
         "`n==== $id, used for: $names"
-        Get-Content (Join-Path (Split-Path $source.manifest_path) $file) -Raw
+        Get-Content (Join-Path $folder $file) -Raw
     }
     # EDON-R'의 고지는 소스 파일 머리에 있다
     $edonr = Get-Content crates/hashab/src/edonr.rs | Where-Object { $_ -match '^//!' } | ForEach-Object { $_ -replace '^//! ?' }
     $fonts = $packages.Where({ $_.name -eq 'epaint_default_fonts' })[0]
     $fontNotices = Get-ChildItem (Join-Path (Split-Path $fonts.manifest_path) 'fonts') -Filter '*.txt' | ForEach-Object { "`n==== $($_.Name)"; Get-Content $_ -Raw }
-    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIPod includes the following third-party software.', '', "==== EDON-R'") + $edonr + $notices + $fullTexts + $fontNotices) -Encoding utf8
+    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIPod includes the following third-party software, unmodified unless noted.', 'The source code of each library is available at the address next to its name.', '', "==== EDON-R'") + $edonr + $notices + $fullTexts + $fontNotices) -Encoding utf8
 
     $sums = foreach ($name in 'MyOldIPod.exe', 'THIRD-PARTY-LICENSES.txt') {
         "$((Get-FileHash "publish/$name" -Algorithm SHA256).Hash.ToLower())  $name"

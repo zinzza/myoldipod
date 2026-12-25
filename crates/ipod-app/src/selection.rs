@@ -26,6 +26,8 @@ pub struct Selection {
     songs: BTreeSet<i64>,
     /// Shift를 누르고 고를 때 시작하는 곡.
     anchor: Option<i64>,
+    /// 마지막으로 고른 곡. 키보드로 여기서부터 움직인다.
+    cursor: Option<i64>,
     covers: BTreeMap<i64, Art>,
 }
 
@@ -102,6 +104,20 @@ impl Selection {
             self.songs.insert(song);
         }
         self.anchor = Some(song);
+        self.cursor = Some(song);
+    }
+
+    pub fn cursor(&self) -> Option<i64> {
+        self.cursor
+    }
+
+    /// 키보드로 옮겨 간 곡을 고른다. `extend`이면 처음 고른 곡부터 이어서 고른다.
+    pub fn move_to(&mut self, song: i64, extend: bool, shown: &[i64]) {
+        let modifiers = match extend {
+            true => Modifiers::SHIFT,
+            false => Modifiers::NONE,
+        };
+        self.click(song, modifiers, shown);
     }
 
     /// 줄을 눌렀을 때. `shown`은 화면에 보이는 순서다.
@@ -117,6 +133,7 @@ impl Selection {
             self.songs = BTreeSet::from([song]);
             self.anchor = Some(song);
         }
+        self.cursor = Some(song);
     }
 
     pub fn set_cover(&mut self, songs: &[i64], art: &Art) {

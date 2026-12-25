@@ -8,15 +8,19 @@ use std::time::Duration;
 
 use eframe::egui;
 use ipod_core::{
-    Backup, BackupStore, Cover, Device, Error, Listing, PlaylistEdit, Progress, RestoreReport,
-    SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs, remove_songs, set_covers,
+    Backup, BackupReason, BackupStore, Cover, Device, Error, Listing, PlaylistEdit, Progress,
+    RestoreReport, SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs, remove_songs,
+    set_covers, tr, trf,
 };
 
 use crate::app::CoverTarget;
 use crate::covers::{Album, CoverSearch, ImageSize, SearchError, Source};
+use crate::playback::Sound;
 use crate::queue::{ReadSong, ReadySong, SongReader};
 
 const DEVICE_POLL: Duration = Duration::from_secs(2);
+
+pub type Speaker = dyn Fn(Vec<u8>) -> Result<Box<dyn Sound>, String> + Send + Sync;
 
 /// 앱이 바깥 세상과 만나는 곳. 테스트에서는 가짜로 바꾼다.
 pub struct Services {
@@ -25,6 +29,8 @@ pub struct Services {
     pub covers: CoverSearch,
     /// 다른 프로그램에서 복사한 그림.
     pub clipboard: Box<dyn Fn() -> Option<Cover> + Send + Sync>,
+    /// MP3를 재생한다.
+    pub speaker: Box<Speaker>,
 }
 
 pub enum Message {
@@ -46,6 +52,8 @@ pub enum Message {
     /// 음악 파일 안에서 찾은 사진과 그 사진이 들어 있던 곡들.
     EmbeddedCovers(Vec<(Arc<Cover>, Vec<i64>)>),
     CoverFile(CoverTarget, Result<Arc<Cover>, String>),
+    /// 재생하기 시작한 소리.
+    Playing(u64, Result<Box<dyn Sound>, String>),
     /// 서버 하나의 답. 한 번 검색하면 여러 번 올 수 있다.
     AlbumsFound(u64, Vec<Album>),
     /// 모든 서버가 답했다. 하나라도 성공하면 `Ok`다.
@@ -102,6 +110,7 @@ pub struct Worker {
     backups: BackupStore,
     covers: Arc<CoverSearch>,
     clipboard: Arc<dyn Fn() -> Option<Cover> + Send + Sync>,
+    speaker: Arc<Speaker>,
 }
 
 impl Worker {
@@ -119,6 +128,7 @@ impl Worker {
             backups: services.backups,
             covers: Arc::new(services.covers),
             clipboard: services.clipboard.into(),
+            speaker: services.speaker.into(),
         }
     }
 
@@ -186,9 +196,14 @@ impl Worker {
                 let (label, fraction) = describe(progress);
                 outbox.send(Message::Progress(label, Some(fraction)));
             };
-            let added = add_songs(&device, &to_add, &store.new_dir("_추가전"), report)
-                .map(|_| songs.iter().map(|song| song.id).collect())
-                .map_err(|error| error.to_string());
+            let added = add_songs(
+                &device,
+                &to_add,
+                &store.new_dir(BackupReason::Adding),
+                report,
+            )
+            .map(|_| songs.iter().map(|song| song.id).collect())
+            .map_err(|error| error.to_string());
             outbox.send(Message::Added(added));
         });
     }
@@ -201,7 +216,7 @@ impl Worker {
                 .iter()
                 .map(|(song, cover)| (*song, &**cover))
                 .collect();
-            let result = set_covers(&device, &covers, &store.new_dir("_사진전"));
+            let result = set_covers(&device, &covers, &store.new_dir(BackupReason::Covers));
             outbox.send(Message::CoversWritten(
                 result
                     .map(|()| covers.len())
@@ -214,7 +229,7 @@ impl Worker {
         let device = device.clone();
         let store = self.backups.clone();
         self.spawn(move |outbox| {
-            let result = remove_songs(&device, &songs, &store.new_dir("_삭제전"));
+            let result = remove_songs(&device, &songs, &store.new_dir(BackupReason::Deleting));
             outbox.send(Message::SongsRemoved(
                 result
                     .map(|()| songs.len())
@@ -227,7 +242,7 @@ impl Worker {
         let device = device.clone();
         let store = self.backups.clone();
         self.spawn(move |outbox| {
-            let result = edit_playlists(&device, &edits, &store.new_dir("_재생목록전"));
+            let result = edit_playlists(&device, &edits, &store.new_dir(BackupReason::Playlists));
             outbox.send(Message::PlaylistsSaved(
                 result.map_err(|error| error.to_string()),
             ));
@@ -240,10 +255,10 @@ impl Worker {
         self.spawn(move |outbox| {
             let mut found: Vec<(Arc<Cover>, Vec<i64>)> = Vec::new();
             for (index, (song, location)) in songs.iter().enumerate() {
-                let label = format!(
-                    "음악 파일에서 사진을 찾는 중… {}/{}",
-                    index + 1,
-                    songs.len()
+                let (number, count) = (index + 1, songs.len());
+                let label = trf!(
+                    "Looking for covers inside music files… {number}/{count}",
+                    "음악 파일에서 사진을 찾는 중… {number}/{count}"
                 );
                 let fraction = index as f32 / songs.len() as f32;
                 if !outbox.send(Message::Progress(label, Some(fraction))) {
@@ -265,7 +280,7 @@ impl Worker {
         let device = device.clone();
         let store = self.backups.clone();
         self.spawn(move |outbox| {
-            let backup = Backup::create(&device, &store.new_dir(""))
+            let backup = Backup::create(&device, &store.new_dir(BackupReason::Manual))
                 .map(|backup| backup.dir().to_owned())
                 .map_err(|error| error.to_string());
             outbox.send(Message::BackedUp(backup));
@@ -281,11 +296,21 @@ impl Worker {
             let restore = || {
                 let backup = Backup::open(&dir)?;
                 backup.verify()?;
-                Backup::create(&device, &store.new_dir("_복원전"))?;
+                Backup::create(&device, &store.new_dir(BackupReason::Restoring))?;
                 store.restore(&backup, &device)
             };
             let report = restore().map_err(|error| error.to_string());
             outbox.send(Message::Restored(report));
+        });
+    }
+
+    /// 음악 파일을 통째로 읽어 재생한다. 듣는 동안 아이팟의 파일을 열어 두지 않아야 안전하게 뽑을 수 있다.
+    pub fn play(&self, generation: u64, path: PathBuf) {
+        let speaker = self.speaker.clone();
+        self.spawn(move |outbox| {
+            let mp3 = std::fs::read(&path).map_err(|error| error.to_string());
+            let sound = mp3.and_then(|mp3| speaker(mp3));
+            outbox.send(Message::Playing(generation, sound));
         });
     }
 
@@ -302,7 +327,11 @@ impl Worker {
         let clipboard = self.clipboard.clone();
         self.spawn(move |outbox| {
             let cover = clipboard().map(Arc::new).ok_or_else(|| {
-                "복사한 그림이 없습니다. 브라우저에서 그림을 복사한 뒤 다시 눌러 주세요".to_owned()
+                tr!(
+                    "There is no copied picture. Copy one in your browser, then try again",
+                    "복사한 그림이 없습니다. 브라우저에서 그림을 복사한 뒤 다시 눌러 주세요"
+                )
+                .to_owned()
             });
             outbox.send(Message::CoverFile(target, cover));
         });
@@ -449,15 +478,28 @@ fn watch_devices(find: &dyn Fn() -> Result<Vec<Device>, Error>, outbox: &Outbox)
 
 fn describe(progress: Progress) -> (String, f32) {
     match progress {
-        Progress::Preparing => ("준비하고 백업하는 중…".to_owned(), 0.0),
+        Progress::Preparing => {
+            let label = tr!("Backing up and preparing…", "준비하고 백업하는 중…");
+            (label.to_owned(), 0.0)
+        }
         Progress::Copying {
             index,
             count,
             title,
-        } => (
-            format!("{}/{count} 넣는 중: {title}", index + 1),
-            0.05 + 0.9 * index as f32 / count as f32,
-        ),
-        Progress::Finishing => ("앨범 사진과 곡 목록을 쓰는 중…".to_owned(), 0.95),
+        } => {
+            let number = index + 1;
+            let label = trf!(
+                "Adding {number} of {count}: {title}",
+                "{number}/{count} 넣는 중: {title}"
+            );
+            (label, 0.05 + 0.9 * index as f32 / count as f32)
+        }
+        Progress::Finishing => {
+            let label = tr!(
+                "Writing covers and the song list…",
+                "앨범 사진과 곡 목록을 쓰는 중…"
+            );
+            (label.to_owned(), 0.95)
+        }
     }
 }

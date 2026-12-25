@@ -44,6 +44,7 @@ impl<'a> Change<'a> {
     pub fn begin(device: &'a Device) -> Result<Self, Error> {
         if !device.verify_signatures()?.locations {
             return Err(Error::Format(
+                "Nothing was written because the iPod's database signature does not match",
                 "아이팟의 DB 서명이 맞지 않아 쓰지 않았습니다",
             ));
         }
@@ -69,7 +70,10 @@ impl<'a> Change<'a> {
         transaction.commit()?;
         let check: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
         if check != "ok" {
-            return Err(Error::Format("고친 DB가 올바르지 않습니다"));
+            return Err(Error::Format(
+                "The edited database is not valid",
+                "고친 DB가 올바르지 않습니다",
+            ));
         }
         connection.close().map_err(|(_, error)| error)?;
         self.edited.insert(name);
@@ -185,7 +189,10 @@ impl<'a> Change<'a> {
                 backup::install(from, target)?;
             }
             if !self.device.verify_signatures()?.locations {
-                return Err(Error::Format("쓴 뒤에 확인한 서명이 맞지 않습니다"));
+                return Err(Error::Format(
+                    "The signature did not match after writing",
+                    "쓴 뒤에 확인한 서명이 맞지 않습니다",
+                ));
             }
             for location in &music.removed {
                 let path = self.device.music_dir().join(location);

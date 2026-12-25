@@ -8,7 +8,7 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../../assets/icon.ico")
-        .set_language(0x0412)
+        .set_language(0x0409)
         .set("ProductName", "MyOldIPod")
         .set("FileDescription", "MyOldIPod")
         .set("OriginalFilename", "MyOldIPod.exe");

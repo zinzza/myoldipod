@@ -7,6 +7,42 @@ use crate::library::{self, Staged};
 use crate::remove::is_song_location;
 use crate::{Backup, Device, Error, FileContext, RestoreReport};
 
+/// 백업한 까닭. 폴더 이름 끝에 적는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupReason {
+    /// 사용자가 직접 백업했다.
+    Manual,
+    Adding,
+    Covers,
+    Deleting,
+    Playlists,
+    Restoring,
+}
+
+impl BackupReason {
+    /// (까닭, 폴더 이름의 끝, v0.2.1까지 쓰던 끝)
+    const SUFFIXES: [(Self, &str, &str); 5] = [
+        (Self::Adding, "_before-adding", "_추가전"),
+        (Self::Covers, "_before-covers", "_사진전"),
+        (Self::Deleting, "_before-deleting", "_삭제전"),
+        (Self::Playlists, "_before-playlists", "_재생목록전"),
+        (Self::Restoring, "_before-restoring", "_복원전"),
+    ];
+
+    fn suffix(self) -> &'static str {
+        let found = Self::SUFFIXES.iter().find(|(reason, ..)| *reason == self);
+        found.map_or("", |(_, suffix, _)| suffix)
+    }
+
+    /// 백업 폴더의 이름에서 까닭을 읽는다.
+    pub fn of(folder: &str) -> Self {
+        let found = Self::SUFFIXES
+            .iter()
+            .find(|(_, suffix, old)| folder.contains(suffix) || folder.contains(old));
+        found.map_or(Self::Manual, |(reason, ..)| *reason)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BackupStore {
     root: PathBuf,
@@ -28,7 +64,8 @@ impl BackupStore {
     }
 
     /// 지금 시각으로 새 백업 폴더의 경로를 정한다. 폴더는 만들지 않는다.
-    pub fn new_dir(&self, suffix: &str) -> PathBuf {
+    pub fn new_dir(&self, reason: BackupReason) -> PathBuf {
+        let suffix = reason.suffix();
         let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H%M%S");
         // 1초 안에 두 번 백업해도 겹치지 않게 한다.
         let mut dir = self.root.join(format!("{now}{suffix}"));

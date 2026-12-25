@@ -130,7 +130,10 @@ fn choose_locations(device: &Device, count: usize) -> Result<Vec<(String, PathBu
         }
     }
     if folders.is_empty() {
-        return Err(Error::Format("아이팟에 음악 폴더가 없습니다"));
+        return Err(Error::Format(
+            "The iPod has no music folder",
+            "아이팟에 음악 폴더가 없습니다",
+        ));
     }
     let mut rng = rand::rng();
     let mut chosen: Vec<(String, PathBuf)> = Vec::new();

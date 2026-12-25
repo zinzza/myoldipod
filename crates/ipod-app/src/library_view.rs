@@ -1,18 +1,23 @@
-//! "아이팟 곡 목록" 화면: 곡을 골라 사진을 넣고, 재생목록에 담고, 지운다.
+//! "아이팟 곡 목록" 화면: 곡을 골라 듣고, 사진을 넣고, 재생목록에 담고, 지운다.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use eframe::egui::{self, Align, Layout, RichText, Sense, TextureHandle, Vec2};
-use egui_extras::{Column, TableBuilder};
-use ipod_core::{Listing, SongEntry, Thumbnail};
+use eframe::egui::{
+    self, Align, Align2, Layout, Rect, RichText, Sense, TextureHandle, Ui, UiBuilder, Vec2,
+    WidgetInfo, accesskit::Role, pos2, vec2,
+};
+use ipod_core::{Listing, SongEntry, Thumbnail, plural, tr, trf};
 
 use crate::app::{App, Connection, CoverTarget, FileDialog};
 use crate::covers::search_name;
+use crate::keys;
+use crate::playback::{self, Playback, Track, TrackId};
 use crate::selection::{Selection, SortBy};
-use crate::theme;
+use crate::theme::{self, icon};
 
 const HEADER_HEIGHT: f32 = 28.0;
-const ROW_HEIGHT: f32 = 44.0;
+const ROW_HEIGHT: f32 = 48.0;
 const THUMBNAIL: f32 = 38.0;
 /// 지우기 전에 이름을 보여 줄 곡 수.
 const NAMED_SONGS: usize = 6;
@@ -22,7 +27,7 @@ const NAMED_SONGS: usize = 6;
 pub struct Thumbnails(HashMap<u32, TextureHandle>);
 
 impl Thumbnails {
-    fn texture(&mut self, ctx: &egui::Context, thumbnail: &Thumbnail) -> &TextureHandle {
+    pub fn texture(&mut self, ctx: &egui::Context, thumbnail: &Thumbnail) -> &TextureHandle {
         self.0.entry(thumbnail.image).or_insert_with(|| {
             let size = [thumbnail.side as usize; 2];
             let image = egui::ColorImage::from_rgb(size, &thumbnail.rgb);
@@ -43,314 +48,526 @@ enum Action {
     ReadEmbeddedCovers,
 }
 
-pub fn show(app: &mut App, ui: &mut egui::Ui) {
+pub fn show(app: &mut App, ui: &mut Ui) {
     if app.selection.cover_count() > 0 && app.connected().is_some() {
-        egui::Panel::bottom("cover-actions").show(ui, |ui| {
-            ui.add_space(6.0);
-            cover_bar(app, ui);
-            ui.add_space(6.0);
-        });
+        egui::Panel::bottom("cover-actions")
+            .frame(theme::bar_frame(ui))
+            .show(ui, |ui| cover_bar(app, ui));
     }
-    let action = egui::CentralPanel::default()
-        .show(ui, |ui| {
-            let listing = match &app.connection {
-                Connection::Connected(connected) => match &connected.library {
-                    Some(Ok(library)) => &library.listing,
-                    Some(Err(error)) => {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                        return None;
-                    }
-                    None => {
-                        ui.spinner();
-                        return None;
-                    }
-                },
-                _ => {
-                    ui.label("아이팟을 연결하면 들어 있는 곡이 여기에 나옵니다.");
-                    return None;
-                }
-            };
-            filters(&mut app.selection, listing, ui);
-            let playlists: Vec<(u64, String)> = app
-                .playlists
-                .drafts()
-                .iter()
-                .filter(|draft| draft.editable)
-                .map(|draft| (draft.key, draft.name.clone()))
-                .collect();
-            let idle = app.busy.is_none();
-            let action = ui
-                .add_enabled_ui(idle, |ui| actions(&app.selection, listing, &playlists, ui))
-                .inner;
-            warnings(listing, ui);
-            ui.add_space(4.0);
-            table(&mut app.selection, &mut app.thumbnails, listing, ui);
-            action
-        })
+    egui::CentralPanel::default()
+        .frame(theme::page_frame(ui))
+        .show(ui, |ui| page(app, ui));
+}
+
+fn page(app: &mut App, ui: &mut Ui) {
+    let title = tr!("Songs on iPod", "아이팟 곡 목록");
+    let step = app.list_step(ui.ctx());
+    let select_all = app.select_all_pressed(ui.ctx());
+    let listing = match &app.connection {
+        Connection::Connected(connected) => match &connected.library {
+            Some(Ok(library)) => &library.listing,
+            Some(Err(error)) => {
+                theme::title(ui, title, "");
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                return;
+            }
+            None => {
+                theme::title(ui, title, "");
+                ui.spinner();
+                return;
+            }
+        },
+        _ => {
+            theme::title(ui, title, "");
+            theme::empty_state(
+                ui,
+                icon::DEVICE,
+                tr!("No iPod connected", "아이팟이 연결되지 않았습니다"),
+                tr!(
+                    "Connect an iPod to see the songs on it",
+                    "아이팟을 연결하면 들어 있는 곡이 여기에 나옵니다."
+                ),
+            );
+            return;
+        }
+    };
+    ui.horizontal(|ui| {
+        theme::title(ui, title, "");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            filters(&mut app.selection, ui);
+        });
+    });
+    counts(&app.selection, listing, ui);
+    let playlists: Vec<(u64, String)> = app
+        .playlists
+        .drafts()
+        .iter()
+        .filter(|draft| draft.editable)
+        .map(|draft| (draft.key, draft.name.clone()))
+        .collect();
+    let idle = app.busy.is_none();
+    if select_all {
+        let shown = app.selection.shown(listing);
+        app.selection.select(shown.iter().map(|song| song.id));
+    }
+    let action = ui
+        .add_enabled_ui(idle, |ui| actions(&app.selection, listing, &playlists, ui))
         .inner;
+    warnings(listing, ui);
+    let mut table = Table {
+        selection: &mut app.selection,
+        thumbnails: &mut app.thumbnails,
+        playback: &app.playback,
+        listing,
+    };
+    let played = table.show(step, ui);
     if let Some(action) = action {
         run(app, action);
     }
+    if let Some(song) = played {
+        play(app, ui.ctx(), song);
+    }
 }
 
-fn cover_bar(app: &mut App, ui: &mut egui::Ui) {
+/// 아이팟에 있는 곡을 들어 본다. 음악 파일은 읽기만 한다.
+pub fn play(app: &mut App, ctx: &egui::Context, id: i64) {
+    let Some(connected) = app.connected() else {
+        return;
+    };
+    let Some(Ok(library)) = &connected.library else {
+        return;
+    };
+    let Some(song) = library.listing.songs.iter().find(|song| song.id == id) else {
+        return;
+    };
+    let thumbnail = library.listing.thumbnails.get(&id).cloned();
+    let mut track = Track {
+        id: TrackId::Ipod(id),
+        title: song.title.clone(),
+        artist: song.artist.clone().unwrap_or_default(),
+        duration: Duration::from_millis(song.duration_ms),
+        cover: None,
+        path: connected.device.music_dir().join(&song.location),
+    };
+    track.cover = match app.selection.cover(id) {
+        Some(art) => Some(art.texture.clone()),
+        None => thumbnail.map(|image| app.thumbnails.texture(ctx, &image).clone()),
+    };
+    app.play(track);
+}
+
+fn cover_bar(app: &mut App, ui: &mut Ui) {
     let count = app.selection.cover_count();
+    let covers = plural(count, "cover");
     ui.horizontal(|ui| {
-        ui.colored_label(
-            theme::WARNING,
-            format!("사진을 고른 {count}곡이 있습니다. 아직 아이팟에 쓰지 않았습니다."),
-        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_enabled_ui(app.busy.is_none(), |ui| {
-                let write = theme::primary_button(&format!("{count}곡의 사진을 아이팟에 쓰기"));
-                if ui.add(write).clicked() {
+                let text = trf!("Write {covers} to iPod", "{count}곡의 사진을 아이팟에 쓰기");
+                if ui.add(theme::primary_button(&text)).clicked() {
                     app.write_covers();
                 }
-                if ui.button("고른 사진 취소").clicked() {
+                if ui.button(tr!("Discard", "고른 사진 취소")).clicked() {
                     app.selection.clear_covers();
                 }
             });
+            let text = trf!(
+                "{covers} not on your iPod yet",
+                "아직 아이팟에 쓰지 않은 사진 {count}곡"
+            );
+            theme::bar_note(ui, &text);
         });
     });
 }
 
-fn filters(selection: &mut Selection, listing: &Listing, ui: &mut egui::Ui) {
+fn summary(listing: &Listing) -> String {
     let songs = &listing.songs;
+    let count = songs.len();
+    let size = songs.iter().map(|song| song.file_size).sum::<u64>() as f64 / 1e9;
+    let without_art = songs.iter().filter(|song| !song.has_artwork).count();
+    let total = plural(count, "song");
+    trf!(
+        "{total}, {size:.1} GB, {without_art} without a cover",
+        "모두 {count}곡, {size:.1}GB. 사진 없는 곡 {without_art}곡"
+    )
+}
+
+/// 아이팟에 있는 곡, 보이는 곡, 고른 곡의 수.
+fn counts(selection: &Selection, listing: &Listing, ui: &mut Ui) {
     ui.horizontal(|ui| {
-        let label = ui.label("찾기");
-        ui.add(
-            egui::TextEdit::singleline(&mut selection.filter)
-                .hint_text("제목, 아티스트, 앨범")
-                .desired_width(260.0),
-        )
-        .labelled_by(label.id);
-        ui.checkbox(&mut selection.only_without_art, "사진 없는 곡만");
-        let size: u64 = songs.iter().map(|song| song.file_size).sum();
-        let without_art = songs.iter().filter(|song| !song.has_artwork).count();
-        let mut summary = format!(
-            "모두 {}곡, {:.1}GB. 사진 없는 곡 {without_art}곡",
-            songs.len(),
-            size as f64 / 1e9
-        );
-        let shown = songs.iter().filter(|song| selection.shows(song)).count();
-        if shown < songs.len() {
-            summary = format!("{shown}곡 보임  ·  {summary}");
+        ui.set_height(18.0);
+        ui.label(RichText::new(summary(listing)).weak());
+        let shown = listing.songs.iter().filter(|song| selection.shows(song));
+        let shown = shown.count();
+        if shown < listing.songs.len() {
+            ui.label(RichText::new("·").weak());
+            ui.label(trf!("{shown} shown", "{shown}곡 보임"));
         }
-        ui.label(RichText::new(summary).weak());
+        let count = selection.len();
+        if count > 0 {
+            ui.label(RichText::new("·").weak());
+            let text = trf!("{count} selected", "{count}곡 고름");
+            ui.label(theme::strong(text).color(theme::palette(ui).accent));
+        }
     });
+}
+
+/// 오른쪽부터 놓는다.
+fn filters(selection: &mut Selection, ui: &mut Ui) {
+    let edit = egui::TextEdit::singleline(&mut selection.filter)
+        .hint_text(tr!("Title, artist or album", "제목, 아티스트, 앨범"))
+        .margin(vec2(9.0, 6.0))
+        .desired_width(200.0);
+    let edit = ui.add(edit);
+    let label = tr!("Search", "찾기");
+    ui.ctx()
+        .accesskit_node_builder(edit.id, |node| node.set_label(label));
+    let icon = RichText::new(icon::SEARCH).font(theme::icon_font(14.0));
+    ui.label(icon.weak());
+    ui.add_space(6.0);
+    ui.checkbox(
+        &mut selection.only_without_art,
+        tr!("Missing covers", "사진 없는 곡만"),
+    );
 }
 
 fn actions(
     selection: &Selection,
     listing: &Listing,
     playlists: &[(u64, String)],
-    ui: &mut egui::Ui,
+    ui: &mut Ui,
 ) -> Option<Action> {
     let mut action = None;
-    let count = selection.len();
+    let any = selection.len() > 0;
     ui.horizontal_wrapped(|ui| {
-        let mut button = |ui: &mut egui::Ui, text: &str, pressed: Action| {
-            if ui.button(text).clicked() {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let mut press = |clicked: bool, pressed: Action| {
+            if clicked {
                 action = Some(pressed);
             }
         };
-        button(ui, "모두 고르기", Action::SelectShown);
-        ui.add_enabled_ui(count > 0, |ui| {
-            button(ui, "같은 앨범 고르기", Action::SelectAlbums);
-            ui.separator();
-            button(ui, "표지 검색", Action::FindCover);
-            button(ui, "사진 파일…", Action::PickCover);
-            ui.menu_button("재생목록에 넣기", |ui| {
-                for (key, name) in playlists {
-                    button(ui, name, Action::AddToPlaylist(Some(*key)));
-                }
-                if !playlists.is_empty() {
-                    ui.separator();
-                }
-                button(ui, "새 재생목록에 넣기", Action::AddToPlaylist(None));
-            });
-            button(ui, "삭제…", Action::Remove);
-        });
-        if listing.songs.iter().any(|song| !song.has_artwork) {
-            let find = ui.button("MP3 안의 사진 찾기").on_hover_text(
-                "사진이 없는 곡의 음악 파일을 아이팟에서 읽어, 안에 들어 있는 사진을 찾습니다",
-            );
-            if find.clicked() {
-                action = Some(Action::ReadEmbeddedCovers);
+        let all = theme::button(ui, icon::SELECT_ALL, tr!("Select all", "모두 고르기"));
+        press(all.clicked(), Action::SelectShown);
+        let album = tr!("Select album", "같은 앨범 고르기");
+        let album = theme::button_if(ui, any, icon::ALBUM, album).on_hover_text(tr!(
+            "Select every song on the same album",
+            "고른 곡과 같은 앨범의 곡을 모두 고릅니다"
+        ));
+        press(album.clicked(), Action::SelectAlbums);
+        let find = theme::button_if(ui, any, icon::SEARCH, tr!("Find cover", "표지 검색"));
+        press(find.clicked(), Action::FindCover);
+        let file = theme::button_if(ui, any, icon::PICTURE, tr!("Cover file…", "사진 파일…"));
+        press(file.clicked(), Action::PickCover);
+        let add = tr!("Add to playlist", "재생목록에 넣기");
+        let menu = theme::button_if(ui, any, icon::PLAYLIST, add);
+        egui::Popup::menu(&menu).show(|ui| {
+            for (key, name) in playlists {
+                press(
+                    ui.button(name).clicked(),
+                    Action::AddToPlaylist(Some(*key)),
+                );
             }
-        }
-        if count > 0 {
-            ui.label(RichText::new(format!("{count}곡 고름")).strong());
+            if !playlists.is_empty() {
+                ui.separator();
+            }
+            let new = tr!("To a new playlist", "새 재생목록에 넣기");
+            press(ui.button(new).clicked(), Action::AddToPlaylist(None));
+        });
+        let delete = theme::button_if(ui, any, icon::DELETE, tr!("Delete…", "삭제…"));
+        press(delete.clicked(), Action::Remove);
+        if listing.songs.iter().any(|song| !song.has_artwork) {
+            let text = tr!("Covers inside MP3s", "MP3 안의 사진 찾기");
+            let find = theme::button(ui, icon::MUSIC, text).on_hover_text(tr!(
+                "Reads the music files of songs without a cover from the iPod and looks for a picture inside",
+                "사진이 없는 곡의 음악 파일을 아이팟에서 읽어, 안에 들어 있는 사진을 찾습니다"
+            ));
+            press(find.clicked(), Action::ReadEmbeddedCovers);
         }
     });
     action
 }
 
-fn warnings(listing: &Listing, ui: &mut egui::Ui) {
+fn warnings(listing: &Listing, ui: &mut Ui) {
     let missing = listing.songs.iter().filter(|song| !song.file_exists);
     let missing = missing.count();
     let unlisted = listing.unlisted_files.len();
+    let color = theme::palette(ui).warning;
     if missing > 0 {
-        let text = format!("음악 파일이 없어 재생되지 않는 곡이 {missing}곡 있습니다.");
-        ui.colored_label(theme::WARNING, text);
+        let songs = plural(missing, "song");
+        let text = trf!(
+            "{songs} can't play because the music file is missing",
+            "음악 파일이 없어 재생되지 않는 곡이 {missing}곡 있습니다."
+        );
+        ui.colored_label(color, text);
     }
     if unlisted > 0 {
-        let text =
-            format!("곡 목록에 없어 아이팟에 보이지 않는 음악 파일이 {unlisted}개 있습니다.");
-        ui.colored_label(theme::WARNING, text);
-    }
-}
-
-/// 누르면 그 순서로 정렬하는 머리글.
-fn sort_header(ui: &mut egui::Ui, selection: &mut Selection, by: SortBy, title: &str) {
-    let arrow = match (selection.sort_by == by, selection.descending) {
-        (false, _) => "",
-        (true, false) => " ▲",
-        (true, true) => " ▼",
-    };
-    let text = RichText::new(format!("{title}{arrow}")).strong();
-    let button = egui::Button::new(text).frame(false).truncate();
-    let response = ui
-        .add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{title} 순으로 정렬. 다시 누르면 거꾸로"));
-    if response.clicked() {
-        selection.sort(by);
-    }
-}
-
-/// 곡의 앨범 사진. 아직 아이팟에 쓰지 않은 사진에는 테두리를 두른다.
-fn album_art(
-    ui: &mut egui::Ui,
-    selection: &Selection,
-    thumbnails: &mut Thumbnails,
-    song: &SongEntry,
-    thumbnail: Option<&Thumbnail>,
-) {
-    let size = Vec2::splat(THUMBNAIL);
-    if let Some(art) = selection.cover(song.id) {
-        let image = egui::Image::new(&art.texture).fit_to_exact_size(size);
-        let image = ui.add(image.alt_text(format!("{} 새 사진", song.title)));
-        let stroke = egui::Stroke::new(2.0, theme::WARNING);
-        ui.painter()
-            .rect_stroke(image.rect, 2.0, stroke, egui::StrokeKind::Outside);
-    } else if let Some(thumbnail) = thumbnail {
-        let texture = thumbnails.texture(ui.ctx(), thumbnail);
-        let image = egui::Image::new(texture).fit_to_exact_size(size);
-        ui.add(image.alt_text(format!("{} 사진", song.title)));
-    } else {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let visuals = ui.visuals();
-        let color = visuals.weak_text_color().gamma_multiply(0.6);
-        ui.painter().rect_filled(
-            rect,
-            3.0,
-            visuals.widgets.inactive.bg_fill.gamma_multiply(0.6),
+        let files = plural(unlisted, "music file");
+        let text = trf!(
+            "{files} not in the song list, so the iPod doesn't show them",
+            "곡 목록에 없어 아이팟에 보이지 않는 음악 파일이 {unlisted}개 있습니다."
         );
-        // 사진이 있다고 적혀 있는데 읽지 못한 곡은 물음표로 구별한다.
-        let mark = if song.has_artwork { "?" } else { "♪" };
-        let font = egui::FontId::proportional(18.0);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            mark,
-            font,
-            color,
-        );
+        ui.colored_label(color, text);
     }
 }
 
-fn table(
-    selection: &mut Selection,
-    thumbnails: &mut Thumbnails,
-    listing: &Listing,
-    ui: &mut egui::Ui,
-) {
-    let shown = selection.shown(listing);
-    let mut toggled = None;
-    let mut clicked = None;
-    let available = ui.available_height();
-    let resizable = |width: f32| {
-        Column::initial(width)
-            .at_least(80.0)
-            .clip(true)
-            .resizable(true)
-    };
-    TableBuilder::new(ui)
-        .striped(true)
-        .sense(Sense::click())
-        .cell_layout(Layout::left_to_right(Align::Center))
-        .max_scroll_height(available)
-        .auto_shrink(false)
-        .column(Column::exact(24.0))
-        .column(Column::exact(THUMBNAIL + 4.0))
-        .column(Column::remainder().at_least(160.0).clip(true))
-        .column(resizable(200.0))
-        .column(resizable(240.0))
-        .column(Column::exact(56.0))
-        .header(HEADER_HEIGHT, |mut header| {
-            header.col(|_| {});
-            header.col(|ui| {
-                ui.strong("사진");
-            });
-            for (by, title) in [
-                (SortBy::Title, "제목"),
-                (SortBy::Artist, "아티스트"),
-                (SortBy::Album, "앨범"),
-            ] {
-                header.col(|ui| sort_header(ui, selection, by, title));
-            }
-            header.col(|ui| {
-                ui.strong("시간");
-            });
-        })
-        .body(|body| {
-            body.rows(ROW_HEIGHT, shown.len(), |mut row| {
-                let song = shown[row.index()];
-                let mut selected = selection.contains(song.id);
-                row.set_selected(selected);
-                row.col(|ui| {
-                    let checkbox = ui.checkbox(&mut selected, "");
-                    checkbox.widget_info(|| {
-                        let label = format!("{} 고르기", song.title);
-                        let role = egui::accesskit::Role::CheckBox;
-                        egui::WidgetInfo::selected(role, true, selected, label)
-                    });
-                    if checkbox.changed() {
-                        toggled = Some(song.id);
-                    }
-                });
-                let thumbnail = listing.thumbnails.get(&song.id);
-                row.col(|ui| album_art(ui, selection, thumbnails, song, thumbnail.map(|t| &**t)));
-                let seconds = song.duration_ms / 1000;
-                let time = format!("{}:{:02}", seconds / 60, seconds % 60);
-                row.col(|ui| {
-                    let mut title = RichText::new(&song.title);
-                    if !song.file_exists {
-                        title = title.color(theme::WARNING);
-                    }
-                    truncated(ui, title);
-                });
-                for text in [&song.artist, &song.album] {
-                    row.col(|ui| truncated(ui, text.as_deref().unwrap_or("-").into()));
-                }
-                row.col(|ui| truncated(ui, time.into()));
-                if row.response().clicked() {
-                    clicked = Some(song.id);
-                }
-            });
-        });
-    if let Some(song) = toggled {
-        selection.toggle(song);
-    } else if let Some(song) = clicked {
+/// 표의 열이 놓이는 가로 자리. 창의 너비에 맞춰 나눈다.
+#[derive(Clone, Copy)]
+struct Columns {
+    checkbox: f32,
+    cover: f32,
+    title: (f32, f32),
+    artist: (f32, f32),
+    album: (f32, f32),
+    /// 오른쪽 끝.
+    time: f32,
+}
+
+impl Columns {
+    fn new(rect: Rect) -> Self {
+        const GAP: f32 = 14.0;
+        let checkbox = rect.left() + 20.0;
+        let cover = checkbox + 36.0;
+        let left = cover + THUMBNAIL / 2.0 + 12.0;
+        let time = rect.right() - 12.0;
+        let width = (time - 44.0 - left).max(120.0);
+        let column = |from: f32, to: f32| (left + width * from, width * (to - from) - GAP);
+        Self {
+            checkbox,
+            cover,
+            title: column(0.0, 0.42),
+            artist: column(0.42, 0.68),
+            album: column(0.68, 1.0),
+            time,
+        }
+    }
+}
+
+struct Table<'a> {
+    selection: &'a mut Selection,
+    thumbnails: &'a mut Thumbnails,
+    playback: &'a Playback,
+    listing: &'a Listing,
+}
+
+/// 줄에서 한 일.
+#[derive(Default)]
+struct RowChanges {
+    toggled: Option<i64>,
+    clicked: Option<i64>,
+    played: Option<i64>,
+}
+
+impl Table<'_> {
+    /// 듣기로 한 곡을 돌려준다.
+    fn show(&mut self, step: Option<keys::Step>, ui: &mut Ui) -> Option<i64> {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        self.header(ui);
+        let listing = self.listing;
+        let shown = self.selection.shown(listing);
         let order: Vec<i64> = shown.iter().map(|song| song.id).collect();
-        let modifiers = ui.input(|input| input.modifiers);
-        selection.click(song, modifiers, &order);
-    }
-}
+        let page = (ui.available_height() / (ROW_HEIGHT + 2.0)) as usize;
+        let moved = step.and_then(|step| {
+            let current = self.selection.cursor();
+            let current = order.iter().position(|&id| Some(id) == current);
+            let row = step.target(current, order.len(), page.max(2) - 1)?;
+            self.selection.move_to(order[row], step.extend, &order);
+            Some(row)
+        });
+        if order.is_empty() {
+            let text = match listing.songs.is_empty() {
+                true => tr!(
+                    "There are no songs on this iPod yet",
+                    "아이팟에 곡이 없습니다"
+                ),
+                false => tr!("No songs match", "조건에 맞는 곡이 없습니다"),
+            };
+            theme::empty_state(ui, icon::MUSIC, text, "");
+        }
 
-fn truncated(ui: &mut egui::Ui, text: RichText) {
-    ui.add(egui::Label::new(text).truncate());
+        let mut changes = RowChanges::default();
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            ROW_HEIGHT,
+            shown.len(),
+            |ui, rows| {
+                if let Some(row) = moved {
+                    keys::scroll_to_row(ui, row, rows.start, ROW_HEIGHT);
+                }
+                for song in &shown[rows] {
+                    self.row(ui, song, &mut changes);
+                }
+            },
+        );
+        if let Some(song) = changes.toggled {
+            self.selection.toggle(song);
+        } else if let Some(song) = changes.clicked {
+            let modifiers = ui.input(|input| input.modifiers);
+            self.selection.click(song, modifiers, &order);
+        }
+        changes.played
+    }
+
+    fn header(&mut self, ui: &mut Ui) {
+        let size = vec2(ui.available_width(), HEADER_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let columns = Columns::new(rect);
+        for (by, title, (left, width)) in [
+            (SortBy::Title, tr!("Title", "제목"), columns.title),
+            (SortBy::Artist, tr!("Artist", "아티스트"), columns.artist),
+            (SortBy::Album, tr!("Album", "앨범"), columns.album),
+        ] {
+            let place = Rect::from_min_size(pos2(left, rect.top()), vec2(width, HEADER_HEIGHT));
+            self.sort_header(ui, place, by, title);
+        }
+        let colors = theme::palette(ui);
+        let time = pos2(columns.time, rect.center().y);
+        let align = Align2::RIGHT_CENTER;
+        let text = tr!("Time", "시간");
+        theme::text(ui, time, align, text, 12.5, colors.weak, 60.0);
+        let line = egui::Stroke::new(1.0, colors.line);
+        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+    }
+
+    /// 누르면 그 순서로 정렬하는 머리글.
+    fn sort_header(&mut self, ui: &mut Ui, rect: Rect, by: SortBy, title: &str) {
+        let is_current = self.selection.sort_by == by;
+        let text = match (is_current, self.selection.descending) {
+            (false, _) => title.to_owned(),
+            (true, false) => format!("{title} ▲"),
+            (true, true) => format!("{title} ▼"),
+        };
+        let id = ui.scope_id().with(("sort", by as u8));
+        let response = ui.interact(rect, id, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &text));
+        let colors = theme::palette(ui);
+        let color = match (is_current, response.hovered() || response.has_focus()) {
+            (true, _) => colors.accent,
+            (false, true) => colors.text,
+            (false, false) => colors.weak,
+        };
+        let (position, align) = (rect.left_center(), Align2::LEFT_CENTER);
+        theme::strong_text(ui, position, align, &text, 12.5, color, rect.width());
+        if response.clicked() {
+            self.selection.sort(by);
+        }
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(trf!(
+                "Sort by {title}. Click again to reverse",
+                "{title} 순으로 정렬. 다시 누르면 거꾸로"
+            ));
+    }
+
+    fn row(&mut self, ui: &mut Ui, song: &SongEntry, changes: &mut RowChanges) {
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut is_selected = self.selection.contains(song.id);
+        // 단추가 줄보다 위에 놓이도록 줄을 먼저 만든다.
+        let row = ui.interact(rect, ui.scope_id().with(("row", song.id)), Sense::click());
+        row.widget_info(|| WidgetInfo::selected(Role::ListItem, true, is_selected, &song.title));
+        let artist = song.artist.as_deref().unwrap_or("-");
+        let album = song.album.as_deref().unwrap_or("-");
+        ui.ctx().accesskit_node_builder(row.id, |node| {
+            node.set_description(format!("{artist}, {album}"));
+        });
+        if row.clicked() {
+            changes.clicked = Some(song.id);
+        }
+        if row.double_clicked() {
+            changes.played = Some(song.id);
+        }
+
+        let hovered = ui.rect_contains_pointer(rect);
+        let colors = theme::palette(ui);
+        if is_selected {
+            ui.painter().rect_filled(rect, 9.0, colors.selected);
+        } else if hovered {
+            ui.painter().rect_filled(rect, 9.0, colors.raised);
+        }
+        if row.has_focus() || self.selection.cursor() == Some(song.id) && self.selection.len() > 1 {
+            let stroke = egui::Stroke::new(1.0, colors.accent);
+            let inside = egui::StrokeKind::Inside;
+            ui.painter().rect_stroke(rect, 9.0, stroke, inside);
+        }
+
+        let columns = Columns::new(rect);
+        let middle = rect.center().y;
+        let place = Rect::from_center_size(pos2(columns.checkbox, middle), vec2(20.0, 30.0));
+        let builder = UiBuilder::new().id_salt(("check", song.id)).max_rect(place);
+        let checkbox = ui
+            .new_child(builder.layout(Layout::left_to_right(Align::Center)))
+            .checkbox(&mut is_selected, "");
+        checkbox.widget_info(|| {
+            let title = &song.title;
+            let label = trf!("Select {title}", "{title} 고르기");
+            WidgetInfo::selected(Role::CheckBox, true, is_selected, label)
+        });
+        if checkbox.changed() {
+            changes.toggled = Some(song.id);
+        }
+        self.cover(ui, song, pos2(columns.cover, middle), hovered, changes);
+
+        let left = Align2::LEFT_CENTER;
+        let color = match song.file_exists {
+            true => colors.text,
+            false => colors.warning,
+        };
+        let (x, width) = columns.title;
+        theme::strong_text(ui, pos2(x, middle), left, &song.title, 14.0, color, width);
+        for ((x, width), text) in [(columns.artist, artist), (columns.album, album)] {
+            theme::text(ui, pos2(x, middle), left, text, 13.5, colors.weak, width);
+        }
+        let seconds = song.duration_ms / 1000;
+        let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+        let position = pos2(columns.time, middle);
+        let right = Align2::RIGHT_CENTER;
+        theme::text(ui, position, right, &time, 13.0, colors.weak, 60.0);
+    }
+
+    /// 곡의 앨범 사진과 재생 단추. 아직 아이팟에 쓰지 않은 사진에는 테두리를 두른다.
+    fn cover(
+        &mut self,
+        ui: &mut Ui,
+        song: &SongEntry,
+        center: egui::Pos2,
+        hovered: bool,
+        changes: &mut RowChanges,
+    ) {
+        let rect = Rect::from_center_size(center, Vec2::splat(THUMBNAIL));
+        let title = &song.title;
+        let new = self.selection.cover(song.id);
+        let thumbnail = self.listing.thumbnails.get(&song.id);
+        let texture = match (new, thumbnail) {
+            (Some(art), _) => Some(&art.texture),
+            (None, Some(image)) => Some(self.thumbnails.texture(ui.ctx(), image)),
+            (None, None) => None,
+        };
+        // 사진이 있다고 적혀 있는데 읽지 못한 곡은 경고 그림으로 구별한다.
+        let mark = match song.has_artwork {
+            true => icon::WARNING,
+            false => icon::MUSIC,
+        };
+        theme::paint_cover(ui, rect, texture, mark);
+        if texture.is_some() {
+            let label = match new {
+                Some(_) => trf!("New cover of {title}", "{title} 새 사진"),
+                None => trf!("Cover of {title}", "{title} 사진"),
+            };
+            let id = ui.scope_id().with(("cover", song.id));
+            ui.interact(rect, id, Sense::hover())
+                .widget_info(|| WidgetInfo::labeled(Role::Image, true, &label));
+        }
+        if new.is_some() {
+            let stroke = egui::Stroke::new(2.0, theme::palette(ui).warning);
+            let outside = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(rect, 5.0, stroke, outside);
+        }
+        if song.file_exists {
+            let state = self.playback.state_of(TrackId::Ipod(song.id));
+            if playback::cover_button(ui, rect, ("play", song.id), title, state, hovered) {
+                changes.played = Some(song.id);
+            }
+        }
+    }
 }
 
 fn run(app: &mut App, action: Action) {
@@ -426,26 +643,36 @@ pub fn show_confirmation(app: &mut App, ctx: &egui::Context) {
         app.confirm_remove = false;
         return;
     }
-    let mut confirmed = false;
-    let mut cancelled = false;
     let modal = theme::modal(ctx, "confirm-remove").show(ctx, |ui| {
-        ui.set_width(440.0);
-        ui.heading(format!("아이팟에서 {}곡을 지울까요?", songs.len()));
-        for song in songs.iter().take(NAMED_SONGS) {
-            let artist = song.artist.as_deref().unwrap_or("아티스트 없음");
-            truncated(ui, format!("{} - {artist}", song.title).into());
-        }
-        if songs.len() > NAMED_SONGS {
-            ui.label(format!("외 {}곡", songs.len() - NAMED_SONGS));
-        }
-        ui.add_space(4.0);
-        ui.label("음악 파일도 아이팟에서 지웁니다. 먼저 PC에 백업하므로 ‘백업’ 화면에서 되돌릴 수 있습니다.");
-        ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            confirmed = ui.add(theme::primary_button("지우기")).clicked();
-            cancelled = ui.button("취소").clicked();
+        ui.set_width(430.0);
+        let count = songs.len();
+        let total = plural(count, "song");
+        ui.heading(trf!(
+            "Delete {total} from iPod?",
+            "아이팟에서 {count}곡을 지울까요?"
+        ));
+        theme::card_frame(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for song in songs.iter().take(NAMED_SONGS) {
+                let unknown = tr!("No artist", "아티스트 없음");
+                let artist = song.artist.as_deref().unwrap_or(unknown);
+                let text = format!("{} - {artist}", song.title);
+                ui.add(egui::Label::new(text).truncate());
+            }
+            if songs.len() > NAMED_SONGS {
+                let rest = songs.len() - NAMED_SONGS;
+                ui.label(RichText::new(trf!("and {rest} more", "외 {rest}곡")).weak());
+            }
         });
+        ui.label(tr!(
+            "The music files are deleted from the iPod too. They are backed up to this PC first, so you can bring them back in “Backups”.",
+            "음악 파일도 아이팟에서 지웁니다. 먼저 PC에 백업하므로 ‘백업’ 화면에서 되돌릴 수 있습니다."
+        ));
+        let delete = theme::primary_button(tr!("Delete", "지우기")).icon(icon::DELETE);
+        theme::modal_buttons(ui, delete, tr!("Cancel", "취소"))
     });
+    let (confirmed, cancelled) = modal.inner;
     if confirmed || cancelled || modal.should_close() {
         app.confirm_remove = false;
     }

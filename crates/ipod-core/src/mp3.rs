@@ -38,6 +38,10 @@ pub struct Tags {
 }
 
 impl Mp3 {
+    pub fn duration_ms(&self) -> u64 {
+        self.duration_ms
+    }
+
     pub fn read(path: &Path) -> Result<Self, Error> {
         let unreadable = |source| Error::Mp3 {
             path: path.to_owned(),

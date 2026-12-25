@@ -67,6 +67,7 @@ impl<'a> Staged<'a> {
             let journal = source.join(format!("{name}-journal"));
             if fs::metadata(&journal).is_ok_and(|journal| journal.len() > 0) {
                 return Err(Error::Format(
+                    "The iPod's database has unfinished changes. Unplug the iPod, turn it on once, and connect it again",
                     "아이팟의 DB에 끝나지 않은 변경이 있습니다. 아이팟을 분리해 한 번 켠 뒤 다시 연결해 주세요",
                 ));
             }
@@ -246,7 +247,10 @@ fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
             |row| row.get(0),
         )
         .optional()?
-        .ok_or(Error::Format("Locations.itdb에 음악 폴더가 없습니다"))?;
+        .ok_or(Error::Format(
+            "Locations.itdb has no music folder",
+            "Locations.itdb에 음악 폴더가 없습니다",
+        ))?;
     let kind: Option<i64> = db
         .query_row(
             "SELECT kind_id FROM location WHERE extension = ? LIMIT 1",

@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ipod_core::tr;
 use serde::Deserialize;
 
 /// MusicBrainz는 프로그램 이름과 연락처를 요구한다. 다른 서버에는 이름만 일반적으로 알린다.
@@ -73,11 +74,11 @@ pub struct Album {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
-    #[error("표지 검색 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요")]
+    #[error("{}", tr!("Couldn't reach the cover search servers. Check your internet connection", "표지 검색 서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요"))]
     Offline,
-    #[error("표지 검색 서버가 바쁩니다. 잠시 뒤에 다시 검색해 주세요")]
+    #[error("{}", tr!("The cover search servers are busy. Try again in a moment", "표지 검색 서버가 바쁩니다. 잠시 뒤에 다시 검색해 주세요"))]
     Busy,
-    #[error("표지 검색 서버가 알 수 없는 응답을 보냈습니다")]
+    #[error("{}", tr!("The cover search servers sent an unexpected answer", "표지 검색 서버가 알 수 없는 응답을 보냈습니다"))]
     Unexpected,
 }
 
@@ -360,7 +361,7 @@ fn is_similar(a: &str, b: &str) -> bool {
 
 /// 브라우저로 열 구글 이미지 검색의 주소.
 pub fn google_images(artist: &str, album: &str) -> String {
-    let words = [artist.trim(), album.trim(), "앨범 표지"];
+    let words = [artist.trim(), album.trim(), tr!("album cover", "앨범 표지")];
     let words: Vec<_> = words.into_iter().filter(|word| !word.is_empty()).collect();
     let encoded: String = words
         .join(" ")
@@ -684,6 +685,7 @@ pub mod tests {
 
     #[test]
     fn builds_a_google_address() {
+        ipod_core::Language::Korean.apply();
         assert_eq!(
             google_images(" A&B ", ""),
             "https://www.google.com/search?udm=2&q=A%26B+%EC%95%A8%EB%B2%94+%ED%91%9C%EC%A7%80"

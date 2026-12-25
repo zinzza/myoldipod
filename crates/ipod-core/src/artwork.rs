@@ -11,7 +11,10 @@ use image::{DynamicImage, RgbImage};
 
 use crate::Error;
 
-const DAMAGED: Error = Error::Format("ArtworkDB의 구조가 예상과 다릅니다");
+const DAMAGED: Error = Error::Format(
+    "ArtworkDB has an unexpected structure",
+    "ArtworkDB의 구조가 예상과 다릅니다",
+);
 
 const FILE_HEADER_SIZE: usize = 132;
 const IMAGE_HEADER_SIZE: usize = 152;

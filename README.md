@@ -36,11 +36,18 @@ Unofficial. Not affiliated with Apple. · 비공식 프로그램이며 Apple과 
 
 - **Drag and drop.** Drop MP3s or whole folders into the window and copy them all at once. Songs already on the iPod are skipped.
 - **Album art.** Covers come from the MP3 or its folder. If there isn't one, search online and pick the one you like, or paste a picture you copied in your browser.
-- **See what's on it.** Browse the iPod's songs with their covers, sorted by title, artist, or album.
+- **See and hear what's on it.** Browse the iPod's songs with their covers, sort them by title, artist, or album, and play any of them on your PC.
 - **Tidy up.** Fill in missing covers, delete songs, and make playlists.
 - **Backed up first.** Every change to the iPod is backed up to your PC before it is written.
 
-The app's interface is in Korean only for now. The guide below gives the Korean button names.
+The app is in English, or in Korean if Windows is displayed in Korean.
+
+> This page shows version 0.3.0, which is not out yet. The current download, 0.2.1, looks different, is in Korean, and cannot play songs.
+
+| | |
+| --- | --- |
+| ![Adding songs: a list of MP3s with covers, and the details of the selected song](assets/screenshots/add.webp) | ![Choosing a cover from the search results](assets/screenshots/cover.webp) |
+| ![Songs on the iPod, one of them playing](assets/screenshots/songs.webp) | ![Editing a playlist](assets/screenshots/playlist.webp) |
 
 ### Install
 
@@ -58,18 +65,27 @@ The program is not code-signed, so Windows may show "Windows protected your PC" 
 
 ### Getting started
 
-1. Connect the iPod and start the app. The top right shows its drive letter and free space.
-2. On `곡 넣기` (Add songs), drop in MP3s or folders. You can edit the title, artist, and album. Your original files are not changed.
-3. For songs without a cover, click `표지 검색` (Search covers), pick one, and click `이 표지 쓰기` (Use this cover). If nothing fits, click `구글에서 찾기` (Search Google), copy a picture in your browser, and click `복사한 그림 붙여넣기` (Paste copied picture). You can also drop an image file into the window.
-4. Click `아이팟에 N곡 넣기` (Add N songs to iPod).
+1. Connect the iPod and start the app. The bottom left shows its drive letter and free space.
+2. On `Add songs`, drop in MP3s or folders. You can edit the title, artist, and album. Your original files are not changed.
+3. For songs without a cover, click `Find cover`, pick one, and click `Use this cover`. If nothing fits, click `Search Google`, copy a picture in your browser, and click `Paste picture`. You can also drop an image file into the window.
+4. Click `Add … songs to iPod`.
 5. When it finishes, safely remove the iPod in Windows, then unplug it.
 
-| Tab | What it does |
+| Page | What it does |
 | --- | --- |
-| `곡 넣기` Add songs | Add MP3s, edit their details, and choose covers |
-| `아이팟 곡 목록` Songs on iPod | Find songs, sort them by clicking `제목` (Title), `아티스트` (Artist), or `앨범` (Album), fill in covers, add songs to playlists, or delete them |
-| `재생목록` Playlists | Create, rename, reorder, and delete playlists. Click `아이팟에 저장` (Save to iPod) to write the changes. Smart playlists are view-only |
-| `백업` Backups | Back up now, or restore an earlier backup |
+| `Add songs` | Add MP3s, edit their details, and choose covers |
+| `Songs on iPod` | Find songs, sort them by clicking `Title`, `Artist`, or `Album`, fill in covers, add songs to playlists, or delete them |
+| `Playlists` | Create, rename, reorder, and delete playlists. Click `Save to iPod` to write the changes. Smart playlists are view-only |
+| `Backups` | Back up now, or restore an earlier backup |
+
+To play a song on your PC, click its cover or double-click its row. These keys work in every song list:
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓` `Page Up` `Page Down` `Home` `End` | Move through the list. In `Songs on iPod`, hold `Shift` to select a range |
+| `Space` | Play or pause |
+| `Delete` | Delete the selected songs from the iPod after asking you, or take a song off the list on the other pages |
+| `Ctrl`+`A` | Select every song shown in `Songs on iPod` |
 
 ### Backups
 
@@ -81,7 +97,7 @@ Old backups are not deleted automatically. Delete the folders you no longer need
 
 The app goes online only when you search for covers. It sends the artist and album name to Apple's [iTunes Search](https://performance-partners.apple.com/search-api), [Deezer](https://www.deezer.com), and [MusicBrainz](https://musicbrainz.org), and downloads images from Apple, Deezer, and the [Cover Art Archive](https://coverartarchive.org). MusicBrainz also gets the app's name, version, and repository address, as it requires.
 
-`구글에서 찾기` (Search Google) opens a Google image search for the artist and album in your browser.
+`Search Google` opens a Google image search for the artist and album in your browser.
 
 ### Good to know
 
@@ -108,9 +124,13 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 
 - **끌어다 놓기.** MP3나 폴더를 창에 놓고 한 번에 넣는다. 아이팟에 이미 있는 곡은 빼고 넣는다.
 - **앨범 사진.** MP3나 폴더에 있는 사진을 자동으로 쓴다. 없으면 검색해서 마음에 드는 것을 고르거나, 브라우저에서 복사한 그림을 붙여 넣는다.
-- **곡 목록.** 아이팟에 든 곡을 앨범 사진과 함께 보고, 제목·아티스트·앨범 순으로 정렬한다.
+- **곡 목록과 듣기.** 아이팟에 든 곡을 앨범 사진과 함께 보고, 제목·아티스트·앨범 순으로 정렬하고, PC에서 바로 들어 본다.
 - **정리.** 사진이 없는 곡에 사진을 채우고, 곡을 지우고, 재생목록을 만든다.
 - **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다.
+
+한국어 Windows에서는 한국어로, 다른 언어의 Windows에서는 영어로 나온다. 화면 모습은 [위의 영어 화면](#english)과 같다.
+
+> 이 페이지는 아직 공개하지 않은 0.3.0을 설명한다. 지금 받을 수 있는 0.2.1은 모습이 다르고, 한국어로만 나오며, 곡을 재생할 수 없다.
 
 ### 설치
 
@@ -128,7 +148,7 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 
 ### 처음 쓰기
 
-1. 아이팟을 연결하고 앱을 켠다. 오른쪽 위에 드라이브와 남은 공간이 나온다.
+1. 아이팟을 연결하고 앱을 켠다. 왼쪽 아래에 드라이브와 남은 공간이 나온다.
 2. `곡 넣기`에 MP3나 폴더를 끌어다 놓는다. 제목, 아티스트, 앨범을 고칠 수 있고 원본 파일은 바뀌지 않는다.
 3. 사진이 없는 곡은 `표지 검색`을 눌러 고른 뒤 `이 표지 쓰기`를 누른다. 마음에 드는 것이 없으면 `구글에서 찾기`를 눌러 브라우저에서 그림을 복사하고 `복사한 그림 붙여넣기`를 누른다. 그림 파일을 창에 놓아도 된다.
 4. `아이팟에 N곡 넣기`를 누른다.
@@ -140,6 +160,15 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 | `아이팟 곡 목록` | 들어 있는 곡을 찾고, `제목`·`아티스트`·`앨범`을 눌러 정렬하고, 사진을 채우거나, 재생목록에 담거나, 지운다 |
 | `재생목록` | 만들고, 이름과 순서를 바꾸고, 지운다. `아이팟에 저장`을 눌러야 아이팟에 쓴다. 스마트 재생목록은 보기만 한다 |
 | `백업` | 지금 백업하거나 이전 백업으로 되돌린다 |
+
+앨범 사진을 누르거나 줄을 두 번 누르면 PC에서 그 곡이 재생된다. 곡 목록에서는 이런 키를 쓸 수 있다.
+
+| 키 | 하는 일 |
+| --- | --- |
+| `↑` `↓` `Page Up` `Page Down` `Home` `End` | 목록에서 움직인다. `아이팟 곡 목록`에서는 `Shift`를 누르면 이어서 고른다 |
+| `Space` | 재생하거나 멈춘다 |
+| `Delete` | 고른 곡을 아이팟에서 지운다. 지우기 전에 묻는다. 다른 화면에서는 목록에서만 뺀다 |
+| `Ctrl`+`A` | `아이팟 곡 목록`에 보이는 곡을 모두 고른다 |
 
 ### 백업
 
@@ -181,4 +210,5 @@ cargo build --release -p ipod-app
 - [dstaley/hashab](https://github.com/dstaley/hashab) (The Unlicense) — the database signature, ported to Rust in `crates/hashab` · DB 서명 계산을 Rust로 옮겼다. `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
 - [AI-Account-Switcher](https://github.com/zinzza/AI-Account-Switcher) ([MIT](scripts/LICENSE-AI-Account-Switcher)) — the scripts in `scripts/` and the release guide are adapted from it · `scripts/`의 스크립트와 배포 절차 문서를 가져와 고쳤다.
 - [iTunes Search](https://performance-partners.apple.com/search-api), [Deezer](https://www.deezer.com), [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org) — cover search · 표지 검색
+- [Symphonia](https://github.com/pdeljanov/Symphonia) ([MPL-2.0](scripts/MPL-2.0.txt)) — MP3 playback, used unmodified · MP3 재생. 고치지 않고 그대로 쓴다.
 - Licenses of the bundled libraries · 함께 들어간 라이브러리의 라이선스: [`THIRD-PARTY-LICENSES.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/THIRD-PARTY-LICENSES.txt)

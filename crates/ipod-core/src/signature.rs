@@ -41,7 +41,10 @@ fn block_digests(locations: &[u8]) -> Vec<u8> {
 ///
 /// `.cbk` = 서명(57) + 블록 SHA1 전체의 SHA1(20) + 1KB 블록별 SHA1(20 × n).
 pub fn verify_locations(locations: &[u8], cbk: &[u8], device: &DeviceId) -> Result<bool, Error> {
-    let too_short = Error::Format("Locations.itdb.cbk가 너무 짧습니다");
+    let too_short = Error::Format(
+        "Locations.itdb.cbk is too short",
+        "Locations.itdb.cbk가 너무 짧습니다",
+    );
     let Some((signature, rest)) = cbk.split_first_chunk::<SIGNATURE_SIZE>() else {
         return Err(too_short);
     };
@@ -63,12 +66,18 @@ pub fn sign_locations(locations: &[u8], device: &DeviceId, nonce: &hashab::Nonce
 /// `iTunesCDB`에 들어 있는 서명이 맞는지 확인한다. 압축된 파일 그대로를 대상으로 한다.
 pub fn verify_itunes_cdb(cdb: &[u8], device: &DeviceId) -> Result<bool, Error> {
     if !cdb.starts_with(b"mhbd") {
-        return Err(Error::Format("iTunesCDB 형식이 아닙니다"));
+        return Err(Error::Format(
+            "This is not an iTunesCDB file",
+            "iTunesCDB 형식이 아닙니다",
+        ));
     }
     let signature = cdb
         .get(CDB_SIGNATURE_OFFSET..)
         .and_then(|rest| rest.first_chunk::<SIGNATURE_SIZE>())
-        .ok_or(Error::Format("iTunesCDB가 너무 짧습니다"))?;
+        .ok_or(Error::Format(
+            "iTunesCDB is too short",
+            "iTunesCDB가 너무 짧습니다",
+        ))?;
     Ok(hashab::verify(signature, &cdb_digest(cdb), device))
 }
 

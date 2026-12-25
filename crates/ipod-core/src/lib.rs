@@ -1,5 +1,6 @@
 //! 아이팟 나노 6세대를 찾고 DB를 다룬다.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +10,7 @@ mod backup;
 mod change;
 mod covers;
 mod device;
+mod lang;
 mod library;
 mod list;
 mod mp3;
@@ -28,59 +30,142 @@ pub use backup::{Backup, RestoreReport};
 pub use covers::{embedded_cover, set_covers};
 pub use device::{Device, SignatureReport};
 pub use hashab::DeviceId;
+pub use lang::{Language, plural};
 pub use list::{Listing, SongEntry, list_songs};
 pub use mp3::{Mp3, Tags};
 pub use playlist::{Playlist, PlaylistEdit, edit_playlists};
 pub use remove::remove_songs;
-pub use store::BackupStore;
+pub use store::{BackupReason, BackupStore};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{path}: {source}")]
-    File { path: PathBuf, source: io::Error },
-    #[error("USB 장치를 조회하지 못했습니다: {0}")]
+    File {
+        path: PathBuf,
+        source: io::Error,
+    },
     Usb(#[source] io::Error),
-    #[error("아이팟에 없는 곡입니다. 목록을 다시 읽어 주세요")]
     SongNotFound,
-    #[error("{0}")]
-    Format(&'static str),
-    #[error("이미 있는 폴더에는 백업할 수 없습니다: {0}")]
+    /// 영어와 한국어 문구.
+    Format(&'static str, &'static str),
     BackupExists(PathBuf),
-    #[error("백업이 손상되었습니다: {path}")]
-    BackupDamaged { path: PathBuf },
-    #[error("다른 아이팟의 백업입니다")]
+    BackupDamaged {
+        path: PathBuf,
+    },
     OtherDevice,
-    #[error("MP3 파일이 아니거나 재생 정보를 읽을 수 없습니다: {0}")]
     NotMp3(PathBuf),
-    #[error("{path}: 태그를 읽지 못했습니다: {source}")]
     Mp3 {
         path: PathBuf,
         source: lofty::error::FileParseError,
     },
-    #[error("앨범 사진을 읽지 못했습니다: {0}")]
     Cover(#[source] image::ImageError),
-    #[error("임시 폴더를 만들지 못했습니다: {0}")]
     Staging(#[source] io::Error),
-    #[error("DB를 처리하지 못했습니다: {0}")]
     Database(#[from] rusqlite::Error),
-    #[error("{cause}\n기기는 원래 상태로 되돌렸습니다")]
-    RolledBack { cause: Box<Error> },
-    #[error(
-        "{cause}\n기기를 되돌리지도 못했습니다: {rollback}\n아이팟을 다시 연결하고 이 백업을 복원하세요: {backup}"
-    )]
+    RolledBack {
+        cause: Box<Error>,
+    },
     RollbackFailed {
         cause: Box<Error>,
         rollback: Box<Error>,
         backup: PathBuf,
     },
-    #[error(
-        "아이팟에 남은 공간이 모자랍니다(필요 {}MB, 남음 {}MB)",
-        needed.div_ceil(1_000_000),
-        free / 1_000_000
-    )]
-    NotEnoughSpace { needed: u64, free: u64 },
-    #[error("쓴 내용이 원본과 다릅니다: {0}")]
+    NotEnoughSpace {
+        needed: u64,
+        free: u64,
+    },
     WriteMismatch(PathBuf),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let text = match self {
+            Self::File { path, source } => format!("{}: {source}", path.display()),
+            Self::Usb(error) => trf!(
+                "Could not look up USB devices: {error}",
+                "USB 장치를 조회하지 못했습니다: {error}"
+            ),
+            Self::SongNotFound => tr!(
+                "This song is not on the iPod. Please reload the list",
+                "아이팟에 없는 곡입니다. 목록을 다시 읽어 주세요"
+            )
+            .to_owned(),
+            Self::Format(english, korean) => tr!(*english, *korean).to_owned(),
+            Self::BackupExists(path) => {
+                let path = path.display();
+                trf!(
+                    "Cannot back up into an existing folder: {path}",
+                    "이미 있는 폴더에는 백업할 수 없습니다: {path}"
+                )
+            }
+            Self::BackupDamaged { path } => {
+                let path = path.display();
+                trf!(
+                    "The backup is damaged: {path}",
+                    "백업이 손상되었습니다: {path}"
+                )
+            }
+            Self::OtherDevice => tr!(
+                "This backup is from a different iPod",
+                "다른 아이팟의 백업입니다"
+            )
+            .to_owned(),
+            Self::NotMp3(path) => {
+                let path = path.display();
+                trf!(
+                    "Not an MP3 file, or its audio could not be read: {path}",
+                    "MP3 파일이 아니거나 재생 정보를 읽을 수 없습니다: {path}"
+                )
+            }
+            Self::Mp3 { path, source } => {
+                let path = path.display();
+                trf!(
+                    "{path}: could not read the tags: {source}",
+                    "{path}: 태그를 읽지 못했습니다: {source}"
+                )
+            }
+            Self::Cover(error) => trf!(
+                "Could not read the picture: {error}",
+                "앨범 사진을 읽지 못했습니다: {error}"
+            ),
+            Self::Staging(error) => trf!(
+                "Could not create a temporary folder: {error}",
+                "임시 폴더를 만들지 못했습니다: {error}"
+            ),
+            Self::Database(error) => trf!(
+                "Could not process the database: {error}",
+                "DB를 처리하지 못했습니다: {error}"
+            ),
+            Self::RolledBack { cause } => trf!(
+                "{cause}\nThe iPod was put back the way it was",
+                "{cause}\n기기는 원래 상태로 되돌렸습니다"
+            ),
+            Self::RollbackFailed {
+                cause,
+                rollback,
+                backup,
+            } => {
+                let backup = backup.display();
+                trf!(
+                    "{cause}\nThe iPod could not be put back either: {rollback}\nReconnect the iPod and restore this backup: {backup}",
+                    "{cause}\n기기를 되돌리지도 못했습니다: {rollback}\n아이팟을 다시 연결하고 이 백업을 복원하세요: {backup}"
+                )
+            }
+            Self::NotEnoughSpace { needed, free } => {
+                let (needed, free) = (needed.div_ceil(1_000_000), free / 1_000_000);
+                trf!(
+                    "Not enough space on the iPod (needs {needed} MB, {free} MB free)",
+                    "아이팟에 남은 공간이 모자랍니다(필요 {needed}MB, 남음 {free}MB)"
+                )
+            }
+            Self::WriteMismatch(path) => {
+                let path = path.display();
+                trf!(
+                    "The written file differs from the original: {path}",
+                    "쓴 내용이 원본과 다릅니다: {path}"
+                )
+            }
+        };
+        f.write_str(&text)
+    }
 }
 
 /// 입출력 오류에 파일 경로를 붙인다.

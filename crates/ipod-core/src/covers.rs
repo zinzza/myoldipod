@@ -22,7 +22,10 @@ pub fn set_covers(
     }
     let songs: HashSet<i64> = covers.iter().map(|(song, _)| *song).collect();
     if songs.len() != covers.len() {
-        return Err(Error::Format("한 곡에 표지를 두 개 넣을 수 없습니다"));
+        return Err(Error::Format(
+            "A song cannot have two covers",
+            "한 곡에 표지를 두 개 넣을 수 없습니다",
+        ));
     }
     let mut change = Change::begin(device)?;
     let uses = change.image_uses_without(&songs)?;

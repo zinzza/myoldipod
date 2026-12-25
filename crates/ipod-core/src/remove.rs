@@ -61,7 +61,10 @@ fn remove_locations(db: &Transaction, songs: &HashSet<i64>) -> Result<(Vec<Strin
         total += size;
         if let Some(location) = location {
             if !is_song_location(&location) {
-                return Err(Error::Format("음악 파일의 위치가 예상과 다릅니다"));
+                return Err(Error::Format(
+                    "A music file is in an unexpected place",
+                    "음악 파일의 위치가 예상과 다릅니다",
+                ));
             }
             removed.push(location);
         }

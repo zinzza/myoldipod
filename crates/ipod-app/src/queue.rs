@@ -55,13 +55,17 @@ pub struct QueuedSong {
 }
 
 impl QueuedSong {
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.mp3.path
     }
 
     pub fn file_name(&self) -> String {
         let name = self.path().file_name().unwrap_or_default();
         name.to_string_lossy().into_owned()
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.mp3.duration_ms()
     }
 
     pub fn is_on_ipod(&self, known: &KnownSongs) -> bool {

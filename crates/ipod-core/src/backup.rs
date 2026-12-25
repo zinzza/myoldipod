@@ -71,7 +71,10 @@ impl Backup {
 
         let databases = list_files(device.root())?;
         if databases.is_empty() {
-            return Err(Error::Format("기기에서 백업할 DB를 찾지 못했습니다"));
+            return Err(Error::Format(
+                "No database to back up was found on the iPod",
+                "기기에서 백업할 DB를 찾지 못했습니다",
+            ));
         }
         // 되돌릴 때 DB가 없는 파일을 가리키지 않도록 음악을 앞에 둔다.
         let music = music
@@ -110,7 +113,10 @@ impl Backup {
         let manifest: Manifest = serde_json::from_slice(&fs::read(&path).at(&path)?)
             .map_err(|_| Error::BackupDamaged { path: path.clone() })?;
         if manifest.version != FORMAT_VERSION {
-            return Err(Error::Format("지원하지 않는 백업 형식입니다"));
+            return Err(Error::Format(
+                "This backup format is not supported",
+                "지원하지 않는 백업 형식입니다",
+            ));
         }
         // 손상되거나 조작된 목록이 백업 대상 밖의 파일을 건드리지 못하게 한다.
         if manifest.files.is_empty() || !manifest.files.iter().all(|file| is_backed_up(&file.path))
@@ -245,9 +251,10 @@ fn list_files(root: &Path) -> Result<Vec<String>, Error> {
         for entry in fs::read_dir(&full).at(&full)? {
             let entry = entry.at(&full)?;
             let name = entry.file_name();
-            let name = name
-                .to_str()
-                .ok_or(Error::Format("파일 이름을 읽을 수 없습니다"))?;
+            let name = name.to_str().ok_or(Error::Format(
+                "A file name could not be read",
+                "파일 이름을 읽을 수 없습니다",
+            ))?;
             let path = format!("{dir}/{name}");
             if entry.file_type().at(&full)?.is_dir() {
                 pending.push(path);

@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Ioctl::{
     GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
 };
 
-use crate::DeviceId;
+use crate::{DeviceId, trf};
 
 /// 아이팟 나노 6세대의 USB 장치 이름에서 일련번호 앞부분. 제조사·제품 ID가 들어 있다.
 const NANO_6G_PREFIX: &str = r"USB\VID_05AC&PID_1266\";
@@ -112,7 +112,12 @@ fn drive_letters() -> impl Iterator<Item = char> {
 }
 
 fn disk_interface_paths() -> io::Result<Vec<String>> {
-    let failed = |code: u32| io::Error::other(format!("장치 목록 조회 실패(CONFIGRET {code})"));
+    let failed = |code: u32| {
+        io::Error::other(trf!(
+            "listing devices failed (CONFIGRET {code})",
+            "장치 목록 조회 실패(CONFIGRET {code})"
+        ))
+    };
     let flags = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
     let mut length = 0;
     let result = unsafe {

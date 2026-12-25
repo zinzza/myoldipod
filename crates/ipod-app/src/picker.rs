@@ -1,11 +1,12 @@
 //! 표지를 검색해서 고르는 창.
 
 use eframe::egui::{self, Align2, Color32, RichText, Sense, Vec2, vec2};
+use ipod_core::{plural, tr, trf};
 
 use crate::app::CoverTarget;
 use crate::covers::Album;
 use crate::queue::Art;
-use crate::theme;
+use crate::theme::{self, icon};
 
 const TILE: f32 = 132.0;
 const PREVIEW: f32 = 260.0;
@@ -125,15 +126,18 @@ impl CoverPicker {
         let modal = theme::modal(ctx, "cover-picker").show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 80.0).min(880.0));
-            ui.heading("표지 고르기");
-            ui.label(
-                RichText::new(format!("고른 표지는 {}곡에 쓰입니다.", self.target.len())).weak(),
+            let count = self.target.len();
+            let songs = plural(count, "song");
+            let description = trf!(
+                "The cover you choose is used for {songs}",
+                "고른 표지는 {count}곡에 쓰입니다."
             );
-            ui.add_space(6.0);
+            theme::title(ui, tr!("Choose a cover", "표지 고르기"), &description);
+            ui.add_space(4.0);
             self.search_bar(ui, &mut action);
             ui.separator();
             // 내용이 많아도 창이 화면 밖으로 자라지 않게 크기를 먼저 정한다.
-            let height = (size.y - 270.0).clamp(200.0, 440.0);
+            let height = (size.y - 290.0).clamp(200.0, 440.0);
             let (area, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             let (list, preview) = area.split_left_right_at_x(area.right() - PREVIEW);
@@ -147,28 +151,33 @@ impl CoverPicker {
                 ui.colored_label(ui.visuals().error_fg_color, warning);
             }
             ui.horizontal(|ui| {
-                if ui.button("그림 파일…").clicked() {
+                if theme::button(ui, icon::PICTURE, tr!("Picture file…", "그림 파일…")).clicked() {
                     action = Some(Action::PickFile);
                 }
                 let google = ui
-                    .add_enabled(self.can_search(), egui::Button::new("구글에서 찾기"))
-                    .on_hover_text(
-                        "브라우저에서 구글 이미지 검색을 엽니다. 마음에 드는 그림을 오른쪽 단추로 눌러 복사한 뒤 여기로 돌아와 ‘복사한 그림 붙여넣기’를 누르세요",
-                    );
+                    .add_enabled_ui(self.can_search(), |ui| {
+                        theme::button(ui, icon::GLOBE, tr!("Search Google", "구글에서 찾기"))
+                    })
+                    .inner
+                    .on_hover_text(tr!(
+                        "Opens Google Images in your browser. Right-click a picture you like and copy it, then come back here and click “Paste picture”",
+                        "브라우저에서 구글 이미지 검색을 엽니다. 마음에 드는 그림을 오른쪽 단추로 눌러 복사한 뒤 여기로 돌아와 ‘복사한 그림 붙여넣기’를 누르세요"
+                    ));
                 if google.clicked() {
                     action = Some(Action::OpenGoogle);
                 }
-                if ui.button("복사한 그림 붙여넣기").clicked() {
+                let paste = tr!("Paste picture", "복사한 그림 붙여넣기");
+                if theme::button(ui, icon::PASTE, paste).clicked() {
                     self.warning = None;
                     action = Some(Action::Paste);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let art = self.chosen_art();
-                    let use_button = theme::primary_button("이 표지 쓰기");
+                    let use_button = theme::primary_button(tr!("Use this cover", "이 표지 쓰기"));
                     if ui.add_enabled(art.is_some(), use_button).clicked() {
                         action = art.map(Action::Use);
                     }
-                    if ui.button("취소").clicked() {
+                    if ui.button(tr!("Cancel", "취소")).clicked() {
                         action = Some(Action::Close);
                     }
                 });
@@ -183,22 +192,32 @@ impl CoverPicker {
     fn search_bar(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             let mut submitted = false;
-            for (label, text) in [("아티스트", &mut self.artist), ("앨범", &mut self.album)] {
+            for (label, text) in [
+                (tr!("Artist", "아티스트"), &mut self.artist),
+                (tr!("Album", "앨범"), &mut self.album),
+            ] {
                 let label = ui.label(label);
-                let edit = egui::TextEdit::singleline(text).desired_width(250.0);
+                let edit = egui::TextEdit::singleline(text)
+                    .margin(vec2(9.0, 6.0))
+                    .desired_width(230.0);
                 let response = ui.add(edit).labelled_by(label.id);
                 submitted |=
                     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             }
             let searching = matches!(self.state, State::Searching);
             let enabled = self.can_search() && !searching;
-            let clicked = ui.add_enabled(enabled, egui::Button::new("검색")).clicked();
+            let clicked = ui
+                .add_enabled_ui(enabled, |ui| {
+                    theme::button(ui, icon::SEARCH, tr!("Search", "검색"))
+                })
+                .inner
+                .clicked();
             if enabled && (clicked || submitted) {
                 *action = Some(Action::Search);
             }
             if searching && !self.candidates.is_empty() {
                 ui.spinner();
-                ui.label(RichText::new("더 찾는 중…").weak());
+                ui.label(RichText::new(tr!("Finding more…", "더 찾는 중…")).weak());
             }
         });
     }
@@ -206,18 +225,22 @@ impl CoverPicker {
     fn results(&mut self, ui: &mut egui::Ui, height: f32, action: &mut Option<Action>) {
         let has_image = |candidate: &&Candidate| !matches!(candidate.small, Image::Missing);
         let message = match &self.state {
-            State::Idle => Some("아티스트나 앨범 이름을 적고 검색하세요."),
+            State::Idle => Some(tr!(
+                "Type an artist or album name and search",
+                "아티스트나 앨범 이름을 적고 검색하세요."
+            )),
             State::Searching if self.candidates.is_empty() => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("검색하는 중…");
+                    ui.label(tr!("Searching…", "검색하는 중…"));
                 });
                 return;
             }
             State::Failed(message) => Some(&message[..]),
-            State::Done if self.candidates.iter().filter(has_image).count() == 0 => Some(
-                "표지를 찾지 못했습니다. 이름을 짧게 고쳐 다시 검색하거나, 아래의 ‘구글에서 찾기’를 써 보세요.",
-            ),
+            State::Done if self.candidates.iter().filter(has_image).count() == 0 => Some(tr!(
+                "No covers found. Try a shorter name, or use “Search Google” below.",
+                "표지를 찾지 못했습니다. 이름을 짧게 고쳐 다시 검색하거나, 아래의 ‘구글에서 찾기’를 써 보세요."
+            )),
             State::Searching | State::Done => None,
         };
         if let Some(message) = message {
@@ -247,7 +270,11 @@ impl CoverPicker {
 
     fn preview(&self, ui: &mut egui::Ui, height: f32) {
         let Some(candidate) = self.selected.and_then(|index| self.candidates.get(index)) else {
-            ui.label(RichText::new("왼쪽에서 표지를 고르면 크게 보입니다.").weak());
+            let text = tr!(
+                "Choose a cover on the left to see it larger",
+                "왼쪽에서 표지를 고르면 크게 보입니다."
+            );
+            ui.label(RichText::new(text).weak());
             return;
         };
         let art = match (&candidate.large, &candidate.small) {
@@ -257,9 +284,10 @@ impl CoverPicker {
         ui.add(
             egui::Image::new(&art.texture)
                 .fit_to_exact_size(Vec2::splat(PREVIEW.min(height - 100.0)))
-                .alt_text("고른 표지"),
+                .corner_radius(12)
+                .alt_text(tr!("Chosen cover", "고른 표지")),
         );
-        let title = RichText::new(&candidate.album.title).strong();
+        let title = theme::strong(&candidate.album.title).size(16.0);
         ui.add(egui::Label::new(title).truncate());
         ui.add(egui::Label::new(&candidate.album.artist).truncate());
         if let Some(year) = &candidate.album.year {
@@ -268,7 +296,7 @@ impl CoverPicker {
         if matches!(candidate.large, Image::Loading) {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("큰 그림을 받는 중…");
+                ui.label(tr!("Downloading the full picture…", "큰 그림을 받는 중…"));
             });
         }
     }
@@ -298,34 +326,31 @@ fn tile(ui: &mut egui::Ui, candidate: &Candidate, selected: bool) -> egui::Respo
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::accesskit::Role::Button, is_ready, selected, &name)
     });
-    let visuals = ui.visuals();
+    let colors = theme::palette(ui);
     let image_rect = egui::Rect::from_min_size(rect.min, Vec2::splat(TILE)).shrink(3.0);
     match &candidate.small {
         Image::Ready(art) => {
             egui::Image::new(&art.texture)
                 .maintain_aspect_ratio(true)
+                .corner_radius(10)
                 .paint_at(ui, image_rect);
         }
         _ => {
-            ui.painter()
-                .rect_filled(image_rect, 4.0, visuals.faint_bg_color);
+            ui.painter().rect_filled(image_rect, 10.0, colors.raised);
             egui::Spinner::new().paint_at(ui, image_rect.shrink(TILE * 0.35));
         }
     }
     let stroke = match (selected, response.hovered()) {
-        (true, _) => egui::Stroke::new(3.0, visuals.selection.bg_fill),
-        (false, true) => egui::Stroke::new(1.0, visuals.weak_text_color()),
+        (true, _) => egui::Stroke::new(3.0, colors.accent),
+        (false, true) => egui::Stroke::new(1.0, colors.weak),
         (false, false) => egui::Stroke::new(1.0, Color32::TRANSPARENT),
     };
     ui.painter()
-        .rect_stroke(image_rect, 4.0, stroke, egui::StrokeKind::Outside);
-    let lines = [
-        (&album.title, visuals.text_color()),
-        (&album.artist, visuals.weak_text_color()),
-    ];
+        .rect_stroke(image_rect, 10.0, stroke, egui::StrokeKind::Outside);
+    let lines = [(&album.title, colors.text), (&album.artist, colors.weak)];
     for (i, (text, color)) in lines.into_iter().enumerate() {
         let position = rect.left_bottom() + vec2(3.0, -36.0 + 17.0 * i as f32);
-        theme::clipped_text(
+        theme::text(
             ui,
             position,
             Align2::LEFT_TOP,

@@ -139,7 +139,10 @@ pub(crate) fn read(db: &Connection) -> Result<Vec<Playlist>, Error> {
 
 fn checked_name(name: &str) -> Result<&str, Error> {
     match name.trim() {
-        "" => Err(Error::Format("재생목록의 이름이 비어 있습니다")),
+        "" => Err(Error::Format(
+            "The playlist has no name",
+            "재생목록의 이름이 비어 있습니다",
+        )),
         name => Ok(name),
     }
 }
@@ -147,8 +150,14 @@ fn checked_name(name: &str) -> Result<&str, Error> {
 fn check_editable(db: &Transaction, id: i64) -> Result<(), Error> {
     match read(db)?.iter().find(|playlist| playlist.id == id) {
         Some(playlist) if playlist.editable => Ok(()),
-        Some(_) => Err(Error::Format("스마트 재생목록은 고칠 수 없습니다")),
-        None => Err(Error::Format("아이팟에 없는 재생목록입니다")),
+        Some(_) => Err(Error::Format(
+            "Smart playlists cannot be changed",
+            "스마트 재생목록은 고칠 수 없습니다",
+        )),
+        None => Err(Error::Format(
+            "This playlist is not on the iPod",
+            "아이팟에 없는 재생목록입니다",
+        )),
     }
 }
 

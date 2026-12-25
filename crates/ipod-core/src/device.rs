@@ -48,7 +48,8 @@ impl Device {
         self.root.join("iPod_Control/Artwork")
     }
 
-    pub(crate) fn music_dir(&self) -> PathBuf {
+    /// 음악 파일이 있는 폴더.
+    pub fn music_dir(&self) -> PathBuf {
         self.root.join("iPod_Control").join("Music")
     }
 

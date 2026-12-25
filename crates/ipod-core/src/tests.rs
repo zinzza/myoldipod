@@ -14,9 +14,9 @@ use crate::artwork::tests::png;
 use crate::sort::sort_key;
 use crate::testing::{empty_nano, nano_from_backup, write_tagged_mp3};
 use crate::{
-    AddedSong, Backup, BackupStore, Cover, Device, DeviceId, Error, Mp3, Playlist, PlaylistEdit,
-    Progress, SongEntry, SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs,
-    remove_songs, set_covers,
+    AddedSong, Backup, BackupReason, BackupStore, Cover, Device, DeviceId, Error, Mp3, Playlist,
+    PlaylistEdit, Progress, SongEntry, SongToAdd, add_songs, edit_playlists, embedded_cover,
+    list_songs, remove_songs, set_covers,
 };
 
 const ID: DeviceId = [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78];
@@ -424,9 +424,21 @@ fn lists_backups_of_this_device_newest_first() {
 
     // 1초 안에 여러 번 백업해도 이름이 겹치지 않는다.
     for _ in 0..5 {
-        crate::Backup::create(&fixture.device, &store.new_dir("_연속")).unwrap();
+        crate::Backup::create(&fixture.device, &store.new_dir(BackupReason::Manual)).unwrap();
     }
     assert_eq!(store.list(&fixture.device).unwrap().len(), 7);
+
+    let before_adding = store.new_dir(BackupReason::Adding);
+    let name = before_adding.file_name().unwrap().to_str().unwrap();
+    assert!(name.ends_with("_before-adding"), "{name}");
+    for (name, reason) in [
+        (name, BackupReason::Adding),
+        ("2026-12-25_172120_추가전", BackupReason::Adding),
+        ("2026-12-25_172120_재생목록전-2", BackupReason::Playlists),
+        ("2026-12-25_170030", BackupReason::Manual),
+    ] {
+        assert_eq!(BackupReason::of(name), reason, "{name}");
+    }
 }
 
 #[test]

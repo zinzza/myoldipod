@@ -7,8 +7,10 @@ mod add_view;
 mod app;
 mod backup_view;
 mod covers;
+mod keys;
 mod library_view;
 mod picker;
+mod playback;
 mod playlist_view;
 mod playlists;
 mod queue;
@@ -21,7 +23,7 @@ mod work;
 use std::error::Error;
 
 use eframe::egui;
-use ipod_core::{BackupStore, Cover, Device};
+use ipod_core::{BackupStore, Cover, Device, Language, tr};
 
 const ICON: &[u8] = include_bytes!("../../../assets/icon.png");
 
@@ -32,24 +34,32 @@ fn copied_image() -> Option<Cover> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    Language::of_system().apply();
     let services = work::Services {
         find_devices: Box::new(Device::find_all),
-        backups: BackupStore::in_home().ok_or("사용자 폴더를 찾지 못했습니다")?,
+        backups: BackupStore::in_home().ok_or(tr!(
+            "The user folder was not found",
+            "사용자 폴더를 찾지 못했습니다"
+        ))?,
         covers: covers::CoverSearch::online(),
         clipboard: Box::new(copied_image),
+        speaker: Box::new(playback::play_on_speaker),
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MyOldIPod")
             .with_icon(eframe::icon_data::from_png_bytes(ICON)?)
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([820.0, 560.0]),
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
         "MyOldIPod",
         options,
-        Box::new(|creation| Ok(Box::new(app::App::new(&creation.egui_ctx, services)))),
+        Box::new(|creation| {
+            let app = app::App::new(&creation.egui_ctx, services);
+            Ok(Box::new(app))
+        }),
     )?;
     Ok(())
 }
