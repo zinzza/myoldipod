@@ -42,8 +42,6 @@ Unofficial. Not affiliated with Apple. · 비공식 프로그램이며 Apple과 
 
 The app is in English, or in Korean if Windows is displayed in Korean.
 
-> This page shows version 0.3.0, which is not out yet. The current download, 0.2.1, looks different, is in Korean, and cannot play songs.
-
 | | |
 | --- | --- |
 | ![Adding songs: a list of MP3s with covers, and the details of the selected song](assets/screenshots/add.webp) | ![Choosing a cover from the search results](assets/screenshots/cover.webp) |
@@ -129,8 +127,6 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 - **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다.
 
 한국어 Windows에서는 한국어로, 다른 언어의 Windows에서는 영어로 나온다. 화면 모습은 [위의 영어 화면](#english)과 같다.
-
-> 이 페이지는 아직 공개하지 않은 0.3.0을 설명한다. 지금 받을 수 있는 0.2.1은 모습이 다르고, 한국어로만 나오며, 곡을 재생할 수 없다.
 
 ### 설치
 
