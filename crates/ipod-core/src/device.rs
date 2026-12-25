@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{DeviceId, Error, signature};
+use crate::{DeviceId, Error, FileContext, signature};
 
 /// 연결된 아이팟 한 대.
 #[derive(Debug, Clone)]
@@ -30,6 +30,10 @@ impl Device {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn id(&self) -> &DeviceId {
+        &self.id
     }
 
     /// 기기에 있는 DB 서명을 확인한다. 아이팟에는 아무것도 쓰지 않는다.
@@ -61,8 +65,5 @@ impl SignatureReport {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    fs::read(path).map_err(|source| Error::File {
-        path: path.to_owned(),
-        source,
-    })
+    fs::read(path).at(path)
 }
