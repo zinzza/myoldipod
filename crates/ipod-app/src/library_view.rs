@@ -245,27 +245,70 @@ fn actions(
 ) -> Option<Action> {
     let mut action = None;
     let any = selection.len() > 0;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         let mut press = |clicked: bool, pressed: Action| {
             if clicked {
                 action = Some(pressed);
             }
         };
-        let all = theme::button(ui, icon::SELECT_ALL, tr!("Select all", "모두 고르기"));
+        // 고른 곡에 하는 일. 고른 곡이 없으면 누를 수 없는 까닭을 알린다.
+        let selected = |ui: &mut Ui, icon: &str, name: &str, description: &str| {
+            let hint = tr!("Select songs first", "먼저 곡을 고르세요");
+            theme::tool_button(ui, icon, name, description, (!any).then_some(hint))
+        };
+        let all = theme::tool_button(
+            ui,
+            icon::SELECT_ALL,
+            tr!("Select all", "모두 고르기"),
+            tr!(
+                "Selects every song shown, or clears the selection if they are all selected",
+                "보이는 곡을 모두 고릅니다. 이미 모두 골랐으면 해제합니다"
+            ),
+            None,
+        );
         press(all.clicked(), Action::SelectShown);
-        let album = tr!("Select album", "같은 앨범 고르기");
-        let album = theme::button_if(ui, any, icon::ALBUM, album).on_hover_text(tr!(
-            "Select every song on the same album",
-            "고른 곡과 같은 앨범의 곡을 모두 고릅니다"
-        ));
+        let album = selected(
+            ui,
+            icon::ALBUM,
+            tr!("Select album", "같은 앨범 고르기"),
+            tr!(
+                "Selects every song on the same album",
+                "고른 곡과 같은 앨범의 곡을 모두 고릅니다"
+            ),
+        );
         press(album.clicked(), Action::SelectAlbums);
-        let find = theme::button_if(ui, any, icon::SEARCH, tr!("Find cover", "표지 검색"));
+        theme::tool_gap(ui);
+        let find = selected(
+            ui,
+            icon::PICTURE_SEARCH,
+            tr!("Find cover", "표지 검색"),
+            tr!(
+                "Searches the internet for a cover for the selected songs",
+                "고른 곡에 넣을 앨범 사진을 인터넷에서 찾습니다"
+            ),
+        );
         press(find.clicked(), Action::FindCover);
-        let file = theme::button_if(ui, any, icon::PICTURE, tr!("Cover file…", "사진 파일…"));
+        let file = selected(
+            ui,
+            icon::PICTURE,
+            tr!("Cover file…", "사진 파일…"),
+            tr!(
+                "Uses a picture file on this PC as the cover of the selected songs",
+                "PC에 있는 그림 파일을 고른 곡의 앨범 사진으로 씁니다"
+            ),
+        );
         press(file.clicked(), Action::PickCover);
-        let add = tr!("Add to playlist", "재생목록에 넣기");
-        let menu = theme::button_if(ui, any, icon::PLAYLIST, add);
+        theme::tool_gap(ui);
+        let menu = selected(
+            ui,
+            icon::ADD_TO_PLAYLIST,
+            tr!("Add to playlist", "재생목록에 넣기"),
+            tr!(
+                "Adds the selected songs to a playlist",
+                "고른 곡을 재생목록에 넣습니다"
+            ),
+        );
         egui::Popup::menu(&menu).show(|ui| {
             for (key, name) in playlists {
                 press(
@@ -279,30 +322,66 @@ fn actions(
             let new = tr!("To a new playlist", "새 재생목록에 넣기");
             press(ui.button(new).clicked(), Action::AddToPlaylist(None));
         });
-        let edit = theme::button_if(ui, any, icon::EDIT, tr!("Edit info…", "정보 고치기…"));
+        let edit = selected(
+            ui,
+            icon::EDIT,
+            tr!("Edit info…", "정보 고치기…"),
+            tr!(
+                "Changes the title, artist, album and other details the iPod shows",
+                "아이팟에 보이는 제목, 아티스트, 앨범 같은 정보를 고칩니다"
+            ),
+        );
         press(edit.clicked(), Action::Edit);
-        let export = theme::button_if(ui, any, icon::EXPORT, tr!("Copy to PC…", "PC에 저장…"))
-            .on_hover_text(tr!(
+        let export = selected(
+            ui,
+            icon::EXPORT,
+            tr!("Copy to PC…", "PC에 저장…"),
+            tr!(
                 "Copies the music files to a folder on this PC",
                 "고른 곡의 음악 파일을 PC의 폴더에 저장합니다"
-            ));
+            ),
+        );
         press(export.clicked(), Action::Export);
-        let delete = theme::button_if(ui, any, icon::DELETE, tr!("Delete…", "삭제…"));
+        let delete = selected(
+            ui,
+            icon::DELETE,
+            tr!("Delete…", "삭제…"),
+            tr!(
+                "Deletes the selected songs from the iPod after asking you",
+                "고른 곡을 아이팟에서 지웁니다. 지우기 전에 한 번 더 묻습니다"
+            ),
+        );
         press(delete.clicked(), Action::Remove);
-        if listing.songs.iter().any(|song| !song.has_artwork) {
-            let text = tr!("Covers inside files", "파일 안의 사진 찾기");
-            let find = theme::button(ui, icon::MUSIC, text).on_hover_text(tr!(
-                "Reads the music files of songs without a cover from the iPod and looks for a picture inside",
-                "사진이 없는 곡의 음악 파일을 아이팟에서 읽어, 안에 들어 있는 사진을 찾습니다"
-            ));
+        // 고른 곡과 상관없이 아이팟 전체에 하는 일. 할 것이 있을 때만 나온다.
+        let without_art = listing.songs.iter().any(|song| !song.has_artwork);
+        let without_volume = listing.songs.iter().any(app::needs_volume);
+        if without_art || without_volume {
+            theme::tool_gap(ui);
+        }
+        if without_art {
+            let find = theme::tool_button(
+                ui,
+                icon::MEDIA_FILE,
+                tr!("Covers inside files", "파일 안의 사진 찾기"),
+                tr!(
+                    "Reads the music files of songs without a cover from the iPod and looks for a picture inside",
+                    "사진이 없는 곡의 음악 파일을 아이팟에서 읽어, 안에 들어 있는 사진을 찾습니다"
+                ),
+                None,
+            );
             press(find.clicked(), Action::ReadEmbeddedCovers);
         }
-        if listing.songs.iter().any(app::needs_volume) {
-            let level = theme::button(ui, icon::LEVEL, tr!("Level volume", "음량 맞추기"))
-                .on_hover_text(tr!(
+        if without_volume {
+            let level = theme::tool_button(
+                ui,
+                icon::LEVEL,
+                tr!("Level volume", "음량 맞추기"),
+                tr!(
                     "Measures how loud each song is, so that the iPod's Sound Check can play them all at a similar volume. The music files stay as they are",
                     "곡마다 소리 크기를 재어, 아이팟의 ‘음량 자동 조절’이 모든 곡을 비슷한 크기로 들려주게 합니다. 음악 파일은 그대로입니다"
-                ));
+                ),
+                None,
+            );
             press(level.clicked(), Action::LevelVolumes);
         }
     });

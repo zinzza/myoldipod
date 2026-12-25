@@ -928,6 +928,52 @@ fn levels_volumes() {
     });
 }
 
+/// 도구 줄은 그림뿐이라, 누를 수 없을 때도 무엇을 하는 단추인지 알 수 있어야 한다.
+#[test]
+fn explains_the_tool_buttons() {
+    let mut fixture = Fixture::new();
+    // 가장 좁은 창.
+    fixture.window = vec2(900.0, 600.0);
+    drop(library_app(&fixture, &SONGS));
+    testing::forget_volumes(&fixture.device);
+    let mut app = fixture.app();
+    wait_for(&mut app, "아이팟 곡 목록 (4)");
+    click(&mut app, "아이팟 곡 목록 (4)");
+
+    let tools = [
+        "모두 고르기",
+        "같은 앨범 고르기",
+        "표지 검색",
+        "사진 파일…",
+        "재생목록에 넣기",
+        "정보 고치기…",
+        "PC에 저장…",
+        "삭제…",
+        "파일 안의 사진 찾기",
+        "음량 맞추기",
+    ];
+    let rects = tools.map(|tool| app.get_by_label(tool).rect());
+    for (tool, pair) in tools.iter().zip(rects.windows(2)) {
+        assert_eq!(pair[0].top(), pair[1].top(), "{tool}: 한 줄에 놓인다");
+        assert!(pair[0].right() <= pair[1].left(), "{tool}: 겹치지 않는다");
+    }
+    assert!(rects[tools.len() - 1].right() < fixture.window.x);
+
+    let hint = "먼저 곡을 고르세요";
+    let hover = |app: &mut Harness<App>, tool: &str, description: &str| {
+        let place = app.get_by_label(tool).rect().center();
+        app.hover_at(place);
+        wait_for(app, description);
+    };
+    hover(&mut app, "삭제…", "지우기 전에 한 번 더 묻습니다");
+    assert!(app.query_by_label(hint).is_some());
+    screenshot(&mut app, "32-누를-수-없는-단추-설명");
+    click(&mut app, "A 고르기");
+    hover(&mut app, "표지 검색", "인터넷에서 찾습니다");
+    assert!(app.query_by_label(hint).is_none());
+    screenshot(&mut app, "33-단추-설명");
+}
+
 fn press(app: &mut Harness<App>, place: egui::Pos2) {
     app.hover_at(place);
     app.drag_at(place);
@@ -1288,6 +1334,7 @@ fn texts(app: &Harness<App>) -> Vec<String> {
         [
             node.label(),
             node.value(),
+            node.description(),
             node.placeholder().map(Into::into),
         ]
     });

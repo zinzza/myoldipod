@@ -31,6 +31,9 @@ pub mod icon {
     pub const FOLDER: &str = "\u{e8b7}";
     pub const PICTURE: &str = "\u{e8b9}";
     pub const PASTE: &str = "\u{e77f}";
+    pub const PICTURE_SEARCH: &str = "\u{e7c5}";
+    pub const ADD_TO_PLAYLIST: &str = "\u{e90b}";
+    pub const MEDIA_FILE: &str = "\u{ea69}";
     pub const GLOBE: &str = "\u{e774}";
     pub const CHECK: &str = "\u{e73e}";
     pub const WARNING: &str = "\u{e7ba}";
@@ -360,6 +363,49 @@ pub fn icon_button(ui: &mut Ui, icon: &str, name: &str) -> Response {
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, icon, font, color);
     response
+}
+
+/// 도구 줄에 놓는, 그림만 있는 단추. 마우스를 올리면 이름과 설명이 나온다.
+/// `blocked`에 까닭을 적으면 누를 수 없고, 설명 아래에 그 까닭이 나온다.
+pub fn tool_button(
+    ui: &mut Ui,
+    icon: &str,
+    name: &str,
+    description: &str,
+    blocked: Option<&str>,
+) -> Response {
+    let button = egui::Button::new(RichText::new(icon).font(icon_font(16.0)))
+        .min_size(vec2(38.0, 32.0))
+        .wrap_mode(egui::TextWrapMode::Extend);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding.x = 8.0;
+            ui.add_enabled(blocked.is_none(), button)
+        })
+        .inner;
+    let enabled = response.enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(description);
+    });
+    let help = |ui: &mut Ui| {
+        ui.set_max_width(280.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(strong(name));
+        ui.label(RichText::new(description).weak());
+        if let Some(reason) = blocked {
+            ui.label(RichText::new(reason).color(palette(ui).warning));
+        }
+    };
+    response.on_hover_ui(help).on_disabled_hover_ui(help)
+}
+
+/// 도구 줄에서 하는 일이 다른 단추 사이를 나누는 선.
+pub fn tool_gap(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(13.0, 32.0), Sense::hover());
+    let line = Stroke::new(1.0, palette(ui).line);
+    ui.painter()
+        .vline(rect.center().x, rect.y_range().shrink(7.0), line);
 }
 
 /// 왼쪽 메뉴의 한 줄. `label`에는 수를 붙인 이름을 적는다.

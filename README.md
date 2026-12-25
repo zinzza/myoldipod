@@ -78,6 +78,8 @@ The program is not code-signed, so Windows may show "Windows protected your PC" 
 | `Playlists` | Create, rename, reorder, and delete playlists. Click `Save to iPod` to write the changes. Smart playlists are view-only |
 | `Backups` | Back up now, restore an earlier backup, or delete old ones |
 
+The buttons above the song list are icons. Hover over one to see its name and what it does.
+
 **Edit info.** Select songs and click `Edit info…`. With several songs selected, only the fields you change are applied to all of them. This changes what the iPod shows, not the tags inside the music files.
 
 **Copy to PC.** Select songs, click `Copy to PC…`, and choose a folder. Files are named `Artist - Title`, and existing files are never overwritten.
@@ -166,6 +168,8 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 | `아이팟 곡 목록` | 들어 있는 곡을 찾고, `제목`·`아티스트`·`앨범`을 눌러 정렬한다. 정보를 고치고, 사진을 채우고, 재생목록에 담고, PC에 저장하고, 지운다 |
 | `재생목록` | 만들고, 이름과 순서를 바꾸고, 지운다. `아이팟에 저장`을 눌러야 아이팟에 쓴다. 스마트 재생목록은 보기만 한다 |
 | `백업` | 지금 백업하거나, 이전 백업으로 되돌리거나, 오래된 백업을 지운다 |
+
+곡 목록 위의 단추는 그림으로 되어 있다. 마우스를 올리면 이름과 하는 일이 나온다.
 
 **정보 고치기.** 곡을 고르고 `정보 고치기…`를 누른다. 여러 곡을 고르면 바꾼 칸만 모두에 적용한다. 아이팟에 보이는 정보가 바뀌고, 음악 파일 안의 태그는 그대로다.
 
