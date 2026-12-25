@@ -588,6 +588,51 @@ fn lists_songs_by_artist_and_album() {
 }
 
 #[test]
+fn treats_an_album_by_several_artists_as_one() {
+    let fixture = Fixture::new();
+    // (제목, 아티스트, 앨범, 앨범 아티스트, 트랙)
+    let songs = [
+        ("A", "Zed", "Movie OST", "", 1),
+        ("B", "Alpha", "movie ost", "", 2),
+        ("C", "Mid", "Movie OST", "", 3),
+        // 트랙 번호가 겹치면 이름만 같은 다른 앨범이다.
+        ("D", "Alpha", "Greatest Hits", "", 1),
+        ("E", "Beta", "Greatest Hits", "", 1),
+        ("F", "Beta", "Greatest Hits", "", 2),
+        // 앨범 아티스트가 있으면 그것을 따른다.
+        ("G", "Alpha", "Live", "Alpha", 1),
+        ("H", "Beta", "Live", "Beta", 2),
+    ];
+    for (title, artist, album, album_artist, track) in songs {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), |tag| {
+            tag.set_title(title.to_owned());
+            tag.set_artist(artist.to_owned());
+            tag.set_album(album.to_owned());
+            if !album_artist.is_empty() {
+                tag.insert_text(ItemKey::AlbumArtist, album_artist.to_owned());
+            }
+            tag.set_track(track);
+        });
+        fixture.add(&mp3, None).unwrap();
+    }
+    let listing = list_songs(&fixture.device).unwrap();
+    let album = |title: &str| {
+        let song = listing.songs.iter().find(|song| song.title == title);
+        song.unwrap().album_id
+    };
+    assert_eq!([album("B"), album("C")], [album("A"); 2]);
+    assert_ne!(album("D"), album("E"));
+    assert_eq!(album("E"), album("F"));
+    assert_ne!(album("G"), album("H"));
+
+    let titles = listing.by_album.iter().map(|id| {
+        let song = listing.songs.iter().find(|song| song.id == *id);
+        &song.unwrap().title[..]
+    });
+    assert_eq!(titles.collect::<String>(), "DEFGHABC");
+}
+
+#[test]
 fn removes_songs_and_restores_their_files() {
     let fixture = Fixture::new();
     let store = BackupStore::new(fixture.temp.path().join("backups"));

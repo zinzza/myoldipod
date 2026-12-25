@@ -19,7 +19,7 @@ pub struct SongEntry {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
-    /// 이름과 앨범 아티스트가 모두 같은 곡끼리 같다.
+    /// 같은 앨범의 곡끼리 같다. 곡마다 아티스트가 다른 앨범도 하나로 본다([`merge_albums`]).
     pub album_id: i64,
     pub duration_ms: u64,
     pub has_artwork: bool,
@@ -66,7 +66,7 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
          FROM item LEFT JOIN locations.location ON location.item_pid = item.pid
          ORDER BY item.title_order, item.physical_order",
     )?;
-    let songs = statement
+    let mut songs = statement
         .query_map([], |row| {
             let location: String = row.get::<_, Option<String>>(6)?.unwrap_or_default();
             Ok(SongEntry {
@@ -92,25 +92,118 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
         .into_iter()
         .filter(|file| !listed.contains(&file.to_lowercase()))
         .collect();
-    // 이름이 같은 다른 앨범은 아티스트 순서로 놓고 곡이 섞이지 않게 한다.
-    let in_order = |first: &str| -> Result<Vec<i64>, Error> {
-        let mut statement = db.prepare(&format!(
-            "SELECT pid FROM item ORDER BY {first}, album_order,
-                 MIN(artist_order) OVER (PARTITION BY album_pid), album_pid,
-                 disc_number, track_number, title_order, physical_order"
-        ))?;
-        let songs = statement.query_map([], |row| row.get(0))?;
-        Ok(songs.collect::<Result<_, _>>()?)
-    };
+    let mut positions = positions(&db)?;
+    let merged = merge_albums(&positions);
+    for position in &mut positions {
+        position.album_id = merged[&position.album_id];
+    }
+    for song in &mut songs {
+        song.album_id = merged[&song.album_id];
+    }
     Ok(Listing {
         songs,
-        by_artist: in_order("artist_order")?,
-        by_album: in_order("album_order")?,
+        by_artist: in_order(&positions, |song| song.artist_order),
+        by_album: in_order(&positions, |song| song.album_order),
         // 사진을 읽지 못해도 곡 목록은 보여 준다.
         thumbnails: thumbnails(device, &db).unwrap_or_default(),
         playlists: playlist::read(&db)?,
         unlisted_files,
     })
+}
+
+/// 곡을 놓을 순서를 정하는 값.
+struct Position {
+    song: i64,
+    album_id: i64,
+    /// 앨범 아티스트를 모르는 앨범의 이름. 앨범 이름도 모르면 `None`.
+    loose_album: Option<String>,
+    artist_order: i64,
+    album_order: i64,
+    /// 디스크와 트랙 번호.
+    track: (i64, i64),
+    title_order: i64,
+    physical_order: i64,
+}
+
+fn positions(db: &Connection) -> Result<Vec<Position>, Error> {
+    let mut statement = db.prepare(
+        "SELECT pid, album_pid, album, album_artist, artist_order, album_order,
+                disc_number, track_number, title_order, physical_order
+         FROM item",
+    )?;
+    let positions = statement.query_map([], |row| {
+        let text = |column| -> rusqlite::Result<String> {
+            let text = row.get::<_, Option<String>>(column)?;
+            Ok(text.unwrap_or_default().trim().to_lowercase())
+        };
+        let number = |column| -> rusqlite::Result<i64> {
+            Ok(row.get::<_, Option<i64>>(column)?.unwrap_or(0))
+        };
+        let album = text(2)?;
+        Ok(Position {
+            song: row.get(0)?,
+            album_id: row.get(1)?,
+            loose_album: (!album.is_empty() && text(3)?.is_empty()).then_some(album),
+            artist_order: number(4)?,
+            album_order: number(5)?,
+            // 디스크 번호가 없으면 첫 번째 디스크다.
+            track: (number(6)?.max(1), number(7)?),
+            title_order: number(8)?,
+            physical_order: number(9)?,
+        })
+    })?;
+    Ok(positions.collect::<Result<_, _>>()?)
+}
+
+/// DB의 앨범 번호마다 앱에서 쓸 앨범 번호를 정한다.
+///
+/// 앨범 아티스트가 없으면 DB는 아티스트마다 앨범을 나눈다. 이름이 같은 앨범들의 트랙 번호가
+/// 서로 겹치지 않으면 한 앨범으로 본다. 겹치면 이름만 같은 다른 앨범일 수 있어 그대로 둔다.
+fn merge_albums(positions: &[Position]) -> HashMap<i64, i64> {
+    let mut merged: HashMap<i64, i64> = positions
+        .iter()
+        .map(|song| (song.album_id, song.album_id))
+        .collect();
+    let mut by_name: HashMap<&str, Vec<&Position>> = HashMap::new();
+    for song in positions {
+        if let Some(album) = &song.loose_album {
+            by_name.entry(album).or_default().push(song);
+        }
+    }
+    for songs in by_name.values() {
+        let mut album_of_track = HashMap::new();
+        let distinct = songs.iter().all(|song| {
+            *album_of_track.entry(song.track).or_insert(song.album_id) == song.album_id
+        });
+        if distinct && let Some(id) = songs.iter().map(|song| song.album_id).min() {
+            merged.extend(songs.iter().map(|song| (song.album_id, id)));
+        }
+    }
+    merged
+}
+
+/// 앨범 안에서는 트랙 순서로 놓는다. 이름이 같은 다른 앨범은 아티스트 순서로 놓고 섞지 않는다.
+fn in_order(positions: &[Position], first: fn(&Position) -> i64) -> Vec<i64> {
+    let mut album_artists: HashMap<i64, i64> = HashMap::new();
+    for song in positions {
+        let artist = album_artists
+            .entry(song.album_id)
+            .or_insert(song.artist_order);
+        *artist = song.artist_order.min(*artist);
+    }
+    let mut songs: Vec<&Position> = positions.iter().collect();
+    songs.sort_by_key(|song| {
+        (
+            first(song),
+            song.album_order,
+            album_artists[&song.album_id],
+            song.album_id,
+            song.track,
+            song.title_order,
+            song.physical_order,
+        )
+    });
+    songs.iter().map(|song| song.song).collect()
 }
 
 fn thumbnails(device: &Device, db: &Connection) -> Result<HashMap<i64, Arc<Thumbnail>>, Error> {
