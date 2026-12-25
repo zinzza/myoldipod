@@ -6,6 +6,7 @@
 
 - PowerShell 7, Rust(stable, MSVC), Visual Studio Build Tools의 C++ 도구, [GitHub CLI](https://cli.github.com)
 - `gh auth login`으로 이 저장소에 쓰기 권한이 있는 계정에 로그인한다.
+- PC의 Rust를 새 버전으로 올리면 `.github/workflows/test.yml`의 버전도 함께 올린다.
 
 ## 순서
 
