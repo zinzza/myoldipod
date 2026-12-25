@@ -12,16 +12,20 @@ mod list;
 mod mp3;
 mod signature;
 mod sort;
+mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(windows)]
 mod usb;
 
-pub use add::{AddedSong, add_song};
+pub use add::{AddedSong, Progress, SongToAdd, add_songs};
 pub use artwork::Cover;
 pub use backup::{Backup, RestoreReport};
 pub use device::{Device, SignatureReport};
 pub use hashab::DeviceId;
 pub use list::{Listing, SongEntry, list_songs};
 pub use mp3::{Mp3, Tags};
+pub use store::BackupStore;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -60,6 +64,12 @@ pub enum Error {
         rollback: Box<Error>,
         backup: PathBuf,
     },
+    #[error(
+        "아이팟에 남은 공간이 모자랍니다(필요 {}MB, 남음 {}MB)",
+        needed.div_ceil(1_000_000),
+        free / 1_000_000
+    )]
+    NotEnoughSpace { needed: u64, free: u64 },
     #[error("쓴 내용이 원본과 다릅니다: {0}")]
     WriteMismatch(PathBuf),
 }

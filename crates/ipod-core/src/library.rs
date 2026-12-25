@@ -66,15 +66,21 @@ impl<'a> Staged<'a> {
         Ok(Connection::open(self.path(name))?)
     }
 
-    pub fn add(&self, song: &NewSong) -> Result<(), Error> {
-        self.edit(LIBRARY, |db| add_to_library(db, song))?;
-        self.edit(LOCATIONS, |db| add_to_locations(db, song))?;
+    pub fn add(&self, songs: &[NewSong]) -> Result<(), Error> {
+        self.edit(LIBRARY, |db| {
+            songs.iter().try_for_each(|song| add_to_library(db, song))
+        })?;
+        self.edit(LOCATIONS, |db| {
+            songs.iter().try_for_each(|song| add_to_locations(db, song))
+        })?;
         self.edit(DYNAMIC, |db| {
-            db.execute(
-                "INSERT INTO item_stats (item_pid, bookmark_time_ms, bookmark_time_ms_common)
-                 VALUES (?, 0.0, 0.0)",
-                [song.id],
-            )?;
+            for song in songs {
+                db.execute(
+                    "INSERT INTO item_stats (item_pid, bookmark_time_ms, bookmark_time_ms_common)
+                     VALUES (?, 0.0, 0.0)",
+                    [song.id],
+                )?;
+            }
             Ok(())
         })
     }

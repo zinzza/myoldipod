@@ -111,6 +111,11 @@ impl Backup {
         &self.dir
     }
 
+    /// 이 기기에서 만든 백업인지.
+    pub fn is_for(&self, device: &Device) -> bool {
+        self.manifest.device_id == device_id_text(device)
+    }
+
     pub fn file_count(&self) -> usize {
         self.manifest.files.len()
     }
@@ -134,7 +139,7 @@ impl Backup {
     ///
     /// 백업 전체를 먼저 검사하므로, 다른 기기의 백업이거나 손상됐으면 아무것도 쓰지 않는다.
     pub fn restore(&self, device: &Device) -> Result<RestoreReport, Error> {
-        if self.manifest.device_id != device_id_text(device) {
+        if !self.is_for(device) {
             return Err(Error::OtherDevice);
         }
         self.verify()?;

@@ -7,7 +7,7 @@ use crate::{DeviceId, Error, FileContext, signature};
 pub(crate) const MUSIC_DIR: &str = "iPod_Control/Music";
 
 /// 연결된 아이팟 한 대.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     root: PathBuf,
     id: DeviceId,
@@ -50,6 +50,16 @@ impl Device {
 
     pub(crate) fn music_dir(&self) -> PathBuf {
         self.root.join("iPod_Control").join("Music")
+    }
+
+    /// 남은 용량(바이트).
+    pub fn free_space(&self) -> Result<u64, Error> {
+        fs4::available_space(&self.root).at(&self.root)
+    }
+
+    /// 전체 용량(바이트).
+    pub fn total_space(&self) -> Result<u64, Error> {
+        fs4::total_space(&self.root).at(&self.root)
     }
 
     /// 기기에 있는 DB 서명을 확인한다. 아이팟에는 아무것도 쓰지 않는다.

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ipod_core::{Backup, Cover, Device, Mp3, add_song, list_songs};
+use ipod_core::{Backup, BackupStore, Cover, Device, Mp3, SongToAdd, add_songs, list_songs};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -171,21 +171,21 @@ fn add(path: &Path, cover: Option<&Path>) -> Result<()> {
     );
 
     let backup_dir = default_backup_dir("_추가전")?;
-    let added = add_song(&device, &mp3, cover.as_ref(), &backup_dir)?;
-    println!("넣었습니다: {}", added.path.display());
+    let song = SongToAdd {
+        mp3: &mp3,
+        cover: cover.as_ref(),
+    };
+    for added in add_songs(&device, &[song], &backup_dir, |_| {})? {
+        println!("넣었습니다: {}", added.path.display());
+    }
     println!("넣기 전 백업: {}", backup_dir.display());
     println!("Windows에서 아이팟을 안전하게 제거한 뒤 분리하세요.");
     Ok(())
 }
 
-/// 사용자 폴더 아래의 `MyOldIpod\Backups\<현재 시각><suffix>`.
 fn default_backup_dir(suffix: &str) -> Result<PathBuf> {
-    let home = env::home_dir().ok_or("사용자 폴더를 찾지 못했습니다")?;
-    let name = jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H%M%S");
-    Ok(home
-        .join("MyOldIpod")
-        .join("Backups")
-        .join(format!("{name}{suffix}")))
+    let store = BackupStore::in_home().ok_or("사용자 폴더를 찾지 못했습니다")?;
+    Ok(store.new_dir(suffix))
 }
 
 fn backup(dir: &Path) -> Result<()> {

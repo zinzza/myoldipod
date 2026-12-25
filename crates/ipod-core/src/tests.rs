@@ -4,15 +4,19 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lofty::config::WriteOptions;
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
+use lofty::tag::{Accessor, ItemKey, Tag};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use crate::artwork::tests::{empty_database, png};
+use crate::add::add_songs_within;
+use crate::artwork::tests::png;
 use crate::sort::sort_key;
-use crate::{AddedSong, Cover, Device, DeviceId, Error, Mp3, add_song, list_songs, signature};
+use crate::testing::{empty_nano, write_mp3};
+use crate::{
+    AddedSong, BackupStore, Cover, Device, DeviceId, Error, Mp3, Progress, SongToAdd, add_songs,
+    list_songs,
+};
 
 const ID: DeviceId = [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78];
 const UNKNOWN: i64 = 0xffff_ffff;
@@ -27,43 +31,8 @@ impl Fixture {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
         let root = temp.path().join("device");
-        let library = root.join("iPod_Control/iTunes/iTunes Library.itlp");
-        fs::create_dir_all(&library).unwrap();
-        fs::create_dir_all(root.join("iPod_Control/Artwork")).unwrap();
-        fs::create_dir_all(root.join("iPod_Control/Music/F00")).unwrap();
-        let create = |name: &str, schema: &str, rows: &str| {
-            let db = Connection::open(library.join(name)).unwrap();
-            db.execute_batch(schema).unwrap();
-            db.execute_batch(rows).unwrap();
-        };
-        create(
-            "Library.itdb",
-            include_str!("testdata/library.sql"),
-            "INSERT INTO db_info (pid, primary_container_pid) VALUES (1, 50);
-             INSERT INTO container (pid, name) VALUES (50, 'iPod');
-             INSERT INTO track_size_calc VALUES (1, 'audio', 0);",
-        );
-        create(
-            "Locations.itdb",
-            include_str!("testdata/locations.sql"),
-            "INSERT INTO base_location VALUES (1, 'iPod_Control/Music');",
-        );
-        create("Dynamic.itdb", include_str!("testdata/dynamic.sql"), "");
-        let locations = fs::read(library.join("Locations.itdb")).unwrap();
-        let cbk = signature::sign_locations(&locations, &ID, &[0; 23]);
-        fs::write(library.join("Locations.itdb.cbk"), cbk).unwrap();
-        let mut cdb = vec![0; 300];
-        cdb[..4].copy_from_slice(b"mhbd");
-        fs::write(root.join("iPod_Control/iTunes/iTunesCDB"), cdb).unwrap();
-        fs::write(
-            root.join("iPod_Control/Artwork/ArtworkDB"),
-            empty_database(),
-        )
-        .unwrap();
-        Self {
-            device: Device::new(root, ID),
-            temp,
-        }
+        let device = empty_nano(&root, ID);
+        Self { device, temp }
     }
 
     /// 실제 기기의 백업을 복사해 만든 기기. 음악 파일은 없다.
@@ -92,8 +61,17 @@ impl Fixture {
     }
 
     fn add(&self, mp3: &Mp3, cover: Option<&Cover>) -> Result<AddedSong, Error> {
-        let backup = format!("backup-{}", rand::random::<u64>());
-        add_song(&self.device, mp3, cover, &self.temp.path().join(backup))
+        let mut added = self.add_all(&[SongToAdd { mp3, cover }])?;
+        Ok(added.remove(0))
+    }
+
+    fn add_all(&self, songs: &[SongToAdd]) -> Result<Vec<AddedSong>, Error> {
+        add_songs(&self.device, songs, &self.new_backup_dir(), |_| {})
+    }
+
+    fn new_backup_dir(&self) -> PathBuf {
+        let name = format!("backup-{}", rand::random::<u64>());
+        self.temp.path().join(name)
     }
 }
 
@@ -119,16 +97,6 @@ fn contents(dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
             files.insert(path.clone(), fs::read(path).unwrap());
         }
     }
-}
-
-/// 소리 없는 MP3(MPEG-1 Layer III, 128kbps, 44.1kHz) 약 2.6초.
-fn write_mp3(path: &Path, tag: impl FnOnce(&mut Tag)) {
-    let mut frame = vec![0; 417];
-    frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
-    fs::write(path, frame.repeat(100)).unwrap();
-    let mut id3 = Tag::new(TagType::Id3v2);
-    tag(&mut id3);
-    id3.save_to_path(path, WriteOptions::default()).unwrap();
 }
 
 fn song(title: &str, artist: &str, album: &str) -> impl FnOnce(&mut Tag) {
@@ -296,6 +264,113 @@ fn copies_file_and_artwork() {
 }
 
 #[test]
+fn adds_many_songs_at_once_sharing_covers() {
+    let fixture = Fixture::new();
+    let red = Cover::decode(&png(10, 10, [255, 0, 0])).unwrap();
+    // 따로 읽었어도 그림이 같으면 같은 표지다.
+    let red_again = Cover::decode(&png(10, 10, [255, 0, 0])).unwrap();
+    let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
+    let mp3s = ["C", "A", "D", "B"].map(|title| {
+        let album = if title == "D" { "Blue" } else { "Red" };
+        fixture.mp3(&format!("{title}.mp3"), song(title, "Artist", album))
+    });
+    let covers = [Some(&red), Some(&red_again), Some(&blue), None];
+    let songs: Vec<_> = mp3s
+        .iter()
+        .zip(covers)
+        .map(|(mp3, cover)| SongToAdd { mp3, cover })
+        .collect();
+    let mut steps = Vec::new();
+    let added = add_songs(
+        &fixture.device,
+        &songs,
+        &fixture.new_backup_dir(),
+        |progress| {
+            steps.push(match progress {
+                Progress::Preparing => "준비".to_owned(),
+                Progress::Copying {
+                    index,
+                    count,
+                    title,
+                } => format!("{index}/{count} {title}"),
+                Progress::Finishing => "마무리".to_owned(),
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        steps,
+        ["준비", "0/4 C", "1/4 A", "2/4 D", "3/4 B", "마무리"]
+    );
+    let with_artwork: Vec<_> = added.iter().map(|song| song.has_artwork).collect();
+    assert_eq!(with_artwork, [true, true, true, false]);
+    for (song, mp3) in added.iter().zip(&mp3s) {
+        assert_eq!(fs::read(&song.path).unwrap(), fs::read(&mp3.path).unwrap());
+    }
+
+    assert_consistent(&fixture.device);
+    let listing = list_songs(&fixture.device).unwrap();
+    let titles: Vec<_> = listing.songs.iter().map(|song| &song.title[..]).collect();
+    assert_eq!(titles, ["A", "B", "C", "D"]);
+    let db = fixture.library("Library.itdb");
+    assert_eq!(
+        numbers(&db, "SELECT artwork_cache_id FROM item ORDER BY title"),
+        [100, 0, 100, 101]
+    );
+    let pixels = fs::read(fixture.device.artwork_dir().join("F1074_1.ithmb")).unwrap();
+    assert_eq!(pixels.len(), 50 * 50 * 2 * 2, "사진 두 장");
+    // 첫 사진을 쓰는 곡 수.
+    let artwork = fs::read(fixture.device.artwork_dir().join("ArtworkDB")).unwrap();
+    let image = artwork.windows(4).position(|w| w == b"mhii").unwrap();
+    assert_eq!(artwork[image + 0x38], 2);
+}
+
+#[test]
+fn writes_nothing_when_space_is_short() {
+    let fixture = Fixture::new();
+    let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
+    let songs = [SongToAdd {
+        mp3: &mp3,
+        cover: None,
+    }];
+    let mut before = BTreeMap::new();
+    contents(fixture.device.root(), &mut before);
+    let backup = fixture.new_backup_dir();
+
+    let error = add_songs_within(&fixture.device, &songs, &backup, 100_000, |_| {}).unwrap_err();
+    assert!(matches!(error, Error::NotEnoughSpace { .. }), "{error}");
+    let mut after = BTreeMap::new();
+    contents(fixture.device.root(), &mut after);
+    assert!(after == before);
+    assert!(!backup.exists());
+    assert!(fixture.device.free_space().unwrap() <= fixture.device.total_space().unwrap());
+}
+
+#[test]
+fn lists_backups_of_this_device_newest_first() {
+    let fixture = Fixture::new();
+    let store = BackupStore::new(fixture.temp.path().join("backups"));
+    assert!(store.list(&fixture.device).unwrap().is_empty());
+    let other = Device::new(fixture.device.root(), [1; 8]);
+    for (name, device) in [
+        ("2026-01-02", &fixture.device),
+        ("2026-01-03_수동", &fixture.device),
+        ("2026-01-04", &other),
+        ("2026-01-05.partial", &fixture.device),
+    ] {
+        crate::Backup::create(device, &store.root().join(name)).unwrap();
+    }
+    fs::create_dir(store.root().join("다른 폴더")).unwrap();
+    let names: Vec<_> = store
+        .list(&fixture.device)
+        .unwrap()
+        .iter()
+        .map(|backup| backup.dir().file_name().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["2026-01-03_수동", "2026-01-02"]);
+}
+
+#[test]
 fn rolls_back_when_writing_fails() {
     let fixture = Fixture::new();
     let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
@@ -306,7 +381,12 @@ fn rolls_back_when_writing_fails() {
     let mut before = BTreeMap::new();
     contents(fixture.device.root(), &mut before);
 
-    let error = fixture.add(&mp3, Some(&cover)).unwrap_err();
+    let other = fixture.mp3("other.mp3", song("Other", "Artist", "Album"));
+    let songs = [&mp3, &other].map(|mp3| SongToAdd {
+        mp3,
+        cover: Some(&cover),
+    });
+    let error = fixture.add_all(&songs).unwrap_err();
     assert!(matches!(error, Error::RolledBack { .. }), "{error}");
     let mut after = BTreeMap::new();
     contents(fixture.device.root(), &mut after);
@@ -322,7 +402,11 @@ fn refuses_a_device_with_a_wrong_signature() {
     let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
     let other = Device::new(fixture.device.root(), [1; 8]);
     let backup = fixture.temp.path().join("backup");
-    assert!(add_song(&other, &mp3, None, &backup).is_err());
+    let songs = [SongToAdd {
+        mp3: &mp3,
+        cover: None,
+    }];
+    assert!(add_songs(&other, &songs, &backup, |_| {}).is_err());
     assert!(!backup.exists());
 }
 
@@ -365,18 +449,27 @@ fn keeps_existing_songs_of_a_real_backup() {
     contents(&fixture.device.artwork_dir(), &mut artwork_before);
 
     let cover = Cover::decode(&png(300, 200, [0, 0, 255])).unwrap();
-    for (i, (title, artist, album)) in [
+    let mp3s: Vec<_> = [
         ("Ünïcode – 한글 제목", "가수", "앨범"),
         ("Middle Of The List", "Middle Artist", "Middle Album"),
         ("99. Last", "zz last", "00 last"),
     ]
     .into_iter()
     .enumerate()
-    {
-        let mp3 = fixture.mp3(&format!("{i}.mp3"), song(title, artist, album));
-        fixture.add(&mp3, Some(&cover)).unwrap();
-        assert_consistent(&fixture.device);
-    }
+    .map(|(i, (title, artist, album))| fixture.mp3(&format!("{i}.mp3"), song(title, artist, album)))
+    .collect();
+    // 한 곡을 먼저 넣고, 나머지는 한 번에 넣는다.
+    fixture.add(&mp3s[0], Some(&cover)).unwrap();
+    assert_consistent(&fixture.device);
+    let rest: Vec<_> = mp3s[1..]
+        .iter()
+        .map(|mp3| SongToAdd {
+            mp3,
+            cover: Some(&cover),
+        })
+        .collect();
+    fixture.add_all(&rest).unwrap();
+    assert_consistent(&fixture.device);
 
     let after = rows_without_order(&fixture.library("Library.itdb"));
     assert_eq!(after.len(), before.len() + 3);

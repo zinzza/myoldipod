@@ -16,7 +16,11 @@ const IMAGE_HEADER_SIZE: usize = 152;
 const THUMBNAIL_CHILD_SIZE: usize = 164;
 const FACES_CHILD_SIZE: usize = 120;
 
+/// 기기의 가장 큰 사진(240)보다 넉넉한 크기. 여러 곡의 사진을 함께 들고 있어도 메모리를 적게 쓴다.
+const MAX_SIDE: u32 = 480;
+
 /// 디코딩한 앨범 사진.
+#[derive(PartialEq, Eq)]
 pub struct Cover {
     image: RgbImage,
     source_size: u32,
@@ -30,13 +34,22 @@ impl fmt::Debug for Cover {
 }
 
 impl Cover {
-    /// JPEG나 PNG를 읽는다.
+    /// JPEG나 PNG를 읽는다. 큰 그림은 줄여서 갖고 있는다.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let image = image::load_from_memory(bytes).map_err(Error::Cover)?;
+        let mut image = image::load_from_memory(bytes).map_err(Error::Cover)?;
+        if image.width().max(image.height()) > MAX_SIDE {
+            image = image.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
+        }
         Ok(Self {
             image: flatten(image),
             source_size: bytes.len() as u32,
         })
+    }
+
+    /// 너비, 높이, RGB 픽셀(한 점에 3바이트).
+    pub fn rgb(&self) -> (u32, u32, &[u8]) {
+        let (width, height) = self.image.dimensions();
+        (width, height, self.image.as_raw())
     }
 
     /// 한 변이 `side`인 RGB565 픽셀로 바꾼다. 정사각형이 아니면 남는 곳을 검게 채운다.
@@ -109,56 +122,82 @@ pub(crate) struct Thumbnail {
     pub pixels: Vec<u8>,
 }
 
-/// 앨범 사진 하나를 덧붙인 결과.
+/// 덧붙일 앨범 사진 하나. 여러 곡이 함께 쓸 수 있다.
+pub(crate) struct NewImage<'a> {
+    pub cover: &'a Cover,
+    /// 이 사진을 쓰는 곡 가운데 하나.
+    pub song: i64,
+    pub song_count: u32,
+}
+
+/// 앨범 사진들을 덧붙인 결과.
 #[derive(Debug)]
 pub(crate) struct Appended {
-    pub image_id: u32,
+    /// 넘겨받은 사진과 같은 순서.
+    pub image_ids: Vec<u32>,
     pub database: Vec<u8>,
     pub thumbnails: Vec<Thumbnail>,
 }
 
-/// 곡 `song`의 사진을 덧붙인 새 `ArtworkDB`를 만든다.
+/// 사진들을 덧붙인 새 `ArtworkDB`를 만든다.
 ///
 /// `file_size`는 `.ithmb` 파일의 지금 크기를 알려 준다. 기존 사진과 항목은 그대로 둔다.
 pub(crate) fn append(
     database: &[u8],
-    song: i64,
-    cover: &Cover,
+    images: &[NewImage],
     mut file_size: impl FnMut(&str) -> Result<u64, Error>,
 ) -> Result<Appended, Error> {
     let layout = Layout::parse(database)?;
-    let image_id = read_u32(database, 0x1c)?;
+    let first_id = read_u32(database, 0x1c)?;
+    let count = images.len() as u32;
+    first_id.checked_add(count).ok_or(DAMAGED)?;
 
     let mut thumbnails = Vec::new();
     for format in &layout.formats {
         let file_name = format.file_name();
         let size = file_size(&file_name)?;
         let offset = u32::try_from(size).map_err(|_| DAMAGED)?;
-        if offset % format.slot_size() != 0 {
+        let grown = u64::from(format.slot_size()) * u64::from(count) + size;
+        if offset % format.slot_size() != 0 || u32::try_from(grown).is_err() {
             return Err(DAMAGED);
         }
         thumbnails.push(Thumbnail {
             file_name,
             offset,
-            pixels: cover.render(format.side),
+            pixels: images
+                .iter()
+                .flat_map(|image| image.cover.render(format.side))
+                .collect(),
         });
     }
 
-    let entry = image_entry(image_id, song, cover, &layout.formats, &thumbnails);
+    let image_ids: Vec<u32> = (first_id..first_id + count).collect();
+    let mut entries = Vec::new();
+    for (slot, (id, image)) in image_ids.iter().zip(images).enumerate() {
+        let locations = layout.formats.iter().zip(&thumbnails);
+        let locations = locations.map(|(format, thumbnail)| {
+            let offset = thumbnail.offset + slot as u32 * format.slot_size();
+            (*format, offset)
+        });
+        entries.extend(image_entry(*id, image, &locations.collect::<Vec<_>>()));
+    }
     let mut result = database.to_vec();
-    result.splice(layout.images_end..layout.images_end, entry.iter().copied());
+    result.splice(
+        layout.images_end..layout.images_end,
+        entries.iter().copied(),
+    );
     let grow = |result: &mut [u8], offset: usize, by: u32| {
         let value = read_u32(database, offset)?.checked_add(by).ok_or(DAMAGED)?;
         result[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         Ok::<_, Error>(())
     };
-    grow(&mut result, 0x08, entry.len() as u32)?;
-    grow(&mut result, 0x1c, 1)?;
-    grow(&mut result, layout.images_section + 8, entry.len() as u32)?;
-    grow(&mut result, layout.images_list + 8, 1)?;
+    grow(&mut result, 0x08, entries.len() as u32)?;
+    grow(&mut result, 0x1c, count)?;
+    grow(&mut result, layout.images_section + 8, entries.len() as u32)?;
+    grow(&mut result, layout.images_list + 8, count)?;
 
     Ok(Appended {
-        image_id,
+        image_ids,
         database: result,
         thumbnails,
     })
@@ -254,29 +293,24 @@ fn thumbnail_format(id: u32, slot_size: u32) -> Result<ThumbnailFormat, Error> {
     Ok(format)
 }
 
-fn image_entry(
-    id: u32,
-    song: i64,
-    cover: &Cover,
-    formats: &[ThumbnailFormat],
-    thumbnails: &[Thumbnail],
-) -> Vec<u8> {
-    let size = IMAGE_HEADER_SIZE + formats.len() * THUMBNAIL_CHILD_SIZE + FACES_CHILD_SIZE;
+/// `locations`는 크기마다 픽셀이 있는 위치다.
+fn image_entry(id: u32, image: &NewImage, locations: &[(ThumbnailFormat, u32)]) -> Vec<u8> {
+    let size = IMAGE_HEADER_SIZE + locations.len() * THUMBNAIL_CHILD_SIZE + FACES_CHILD_SIZE;
     let mut entry = Record::new(b"mhii", IMAGE_HEADER_SIZE, size);
-    entry.put(0x0c, &(formats.len() as u32 + 1).to_le_bytes());
+    entry.put(0x0c, &(locations.len() as u32 + 1).to_le_bytes());
     entry.put(0x10, &id.to_le_bytes());
-    entry.put(0x14, &song.to_le_bytes());
-    entry.put(0x30, &cover.source_size.to_le_bytes());
+    entry.put(0x14, &image.song.to_le_bytes());
+    entry.put(0x30, &image.cover.source_size.to_le_bytes());
     // 이 사진을 쓰는 곡 수.
-    entry.put(0x38, &1u32.to_le_bytes());
+    entry.put(0x38, &image.song_count.to_le_bytes());
     entry.put(0x3c, &1u32.to_le_bytes());
     // 뜻은 모르지만 기존 항목이 모두 NaN이다.
     entry.put(0x48, &f64::NAN.to_le_bytes());
     entry.put(0x50, &f64::NAN.to_le_bytes());
 
     let mut bytes = entry.0;
-    for (format, thumbnail) in formats.iter().zip(thumbnails) {
-        bytes.extend(thumbnail_child(*format, thumbnail));
+    for (format, offset) in locations {
+        bytes.extend(thumbnail_child(*format, *offset));
     }
     // 얼굴 인식 정보 자리. 기존 항목이 모두 비어 있다.
     let mut faces = Record::new(b"mhod", 24, FACES_CHILD_SIZE);
@@ -287,8 +321,8 @@ fn image_entry(
     bytes
 }
 
-fn thumbnail_child(format: ThumbnailFormat, thumbnail: &Thumbnail) -> Vec<u8> {
-    let path: Vec<u8> = format!(":{}", thumbnail.file_name)
+fn thumbnail_child(format: ThumbnailFormat, offset: u32) -> Vec<u8> {
+    let path: Vec<u8> = format!(":{}", format.file_name())
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
@@ -305,7 +339,7 @@ fn thumbnail_child(format: ThumbnailFormat, thumbnail: &Thumbnail) -> Vec<u8> {
     let mut location = Record::new(b"mhni", 76, 76 + name.len());
     location.put(0x0c, &1u32.to_le_bytes());
     location.put(0x10, &format.id.to_le_bytes());
-    location.put(0x14, &thumbnail.offset.to_le_bytes());
+    location.put(0x14, &offset.to_le_bytes());
     location.put(0x18, &format.slot_size().to_le_bytes());
     location.put(0x20, &side);
     location.put(0x22, &side);
@@ -355,38 +389,39 @@ fn read_size(data: &[u8], offset: usize) -> Result<usize, Error> {
     read_u32(data, offset).map(|size| size as usize)
 }
 
+#[cfg(any(test, feature = "testing"))]
+/// 사진이 없는 `ArtworkDB`. 형식 번호와 크기는 나노 6세대와 같다.
+pub(crate) fn empty_database() -> Vec<u8> {
+    let section = |kind: u32, list_magic, items: Vec<Vec<u8>>| {
+        let mut list = Record::new(list_magic, 92, items.len()).0;
+        list.extend(items.concat());
+        let mut section = Record::new(b"mhsd", 96, 96 + list.len());
+        section.put(12, &kind.to_le_bytes());
+        [section.0, list].concat()
+    };
+    let formats = [(1085u32, 88u32), (1073, 240), (1074, 50), (1089, 58)].map(|(id, side)| {
+        let mut item = Record::new(b"mhif", 124, 124);
+        item.put(0x10, &id.to_le_bytes());
+        item.put(0x14, &(side * side * 2).to_le_bytes());
+        item.0
+    });
+    let sections = [
+        section(1, b"mhli", vec![]),
+        section(2, b"mhla", vec![]),
+        section(3, b"mhlf", formats.to_vec()),
+    ]
+    .concat();
+    let mut header = Record::new(b"mhfd", FILE_HEADER_SIZE, FILE_HEADER_SIZE + sections.len());
+    header.put(0x14, &3u32.to_le_bytes());
+    header.put(0x1c, &100u32.to_le_bytes());
+    [header.0, sections].concat()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::Cursor;
 
     use super::*;
-
-    /// 사진이 없는 `ArtworkDB`. 형식 번호와 크기는 나노 6세대와 같다.
-    pub(crate) fn empty_database() -> Vec<u8> {
-        let section = |kind: u32, list_magic, items: Vec<Vec<u8>>| {
-            let mut list = Record::new(list_magic, 92, items.len()).0;
-            list.extend(items.concat());
-            let mut section = Record::new(b"mhsd", 96, 96 + list.len());
-            section.put(12, &kind.to_le_bytes());
-            [section.0, list].concat()
-        };
-        let formats = [(1085u32, 88u32), (1073, 240), (1074, 50), (1089, 58)].map(|(id, side)| {
-            let mut item = Record::new(b"mhif", 124, 124);
-            item.put(0x10, &id.to_le_bytes());
-            item.put(0x14, &(side * side * 2).to_le_bytes());
-            item.0
-        });
-        let sections = [
-            section(1, b"mhli", vec![]),
-            section(2, b"mhla", vec![]),
-            section(3, b"mhlf", formats.to_vec()),
-        ]
-        .concat();
-        let mut header = Record::new(b"mhfd", FILE_HEADER_SIZE, FILE_HEADER_SIZE + sections.len());
-        header.put(0x14, &3u32.to_le_bytes());
-        header.put(0x1c, &100u32.to_le_bytes());
-        [header.0, sections].concat()
-    }
 
     pub(crate) fn png(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -394,6 +429,21 @@ pub(crate) mod tests {
             .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .unwrap();
         bytes
+    }
+
+    fn image(song: i64, cover: &Cover) -> NewImage<'_> {
+        NewImage {
+            cover,
+            song,
+            song_count: 1,
+        }
+    }
+
+    #[test]
+    fn shrinks_large_covers() {
+        let cover = Cover::decode(&png(1200, 600, [1, 2, 3])).unwrap();
+        let (width, height, pixels) = cover.rgb();
+        assert_eq!((width, height, pixels.len()), (480, 240, 480 * 240 * 3));
     }
 
     #[test]
@@ -411,8 +461,8 @@ pub(crate) mod tests {
     fn appends_images_without_touching_existing_ones() {
         let cover = Cover::decode(&png(10, 10, [1, 2, 3])).unwrap();
         let empty = empty_database();
-        let first = append(&empty, 7, &cover, |_| Ok(0)).unwrap();
-        assert_eq!(first.image_id, 100);
+        let first = append(&empty, &[image(7, &cover)], |_| Ok(0)).unwrap();
+        assert_eq!(first.image_ids, [100]);
         // 실제 기기의 항목 크기와 같다.
         assert_eq!(first.database.len(), empty.len() + 928);
 
@@ -420,14 +470,17 @@ pub(crate) mod tests {
             let thumbnail = first.thumbnails.iter().find(|t| t.file_name == name);
             Ok(thumbnail.unwrap().pixels.len() as u64)
         };
-        let second = append(&first.database, -8, &cover, sizes).unwrap();
-        assert_eq!(second.image_id, 101);
+        let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
+        let more = [image(-8, &cover), image(9, &blue)];
+        let second = append(&first.database, &more, sizes).unwrap();
+        assert_eq!(second.image_ids, [101, 102]);
 
         let layout = Layout::parse(&second.database).unwrap();
         let list = layout.images_list;
         let end = layout.images_end;
         let items = check_items(&second.database, list, end, b"mhli", b"mhii").unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert_eq!(read_u32(&second.database, 0x1c).unwrap(), 103);
         assert_eq!(
             second.database[items[0]..items[1]],
             first.database[items[0]..items[1]]
@@ -437,8 +490,20 @@ pub(crate) mod tests {
             (-8i64).to_le_bytes()
         );
         for thumbnail in &second.thumbnails {
-            assert_eq!(thumbnail.offset as usize, thumbnail.pixels.len());
+            // 이미 한 장이 있던 파일에 두 장을 더했다.
+            let slot = thumbnail.offset as usize;
+            assert_eq!(thumbnail.pixels.len(), slot * 2);
+            assert_eq!(thumbnail.pixels[slot..slot + 2], [0x1f, 0], "파랑");
         }
+        // 88×88 사진의 위치.
+        let offset = |item: usize| {
+            read_u32(
+                &second.database,
+                items[item] + IMAGE_HEADER_SIZE + 24 + 0x14,
+            )
+            .unwrap()
+        };
+        assert_eq!([0, 1, 2].map(offset), [0, 15488, 30976]);
         let names: Vec<_> = second.thumbnails.iter().map(|t| &t.file_name[..]).collect();
         assert_eq!(
             names,
@@ -454,14 +519,15 @@ pub(crate) mod tests {
     #[test]
     fn rejects_unexpected_structure() {
         let cover = Cover::decode(&png(10, 10, [1, 2, 3])).unwrap();
+        let images = [image(1, &cover)];
         let database = empty_database();
-        assert!(append(&database[..200], 1, &cover, |_| Ok(0)).is_err());
+        assert!(append(&database[..200], &images, |_| Ok(0)).is_err());
         assert!(
-            append(&database, 1, &cover, |_| Ok(3)).is_err(),
+            append(&database, &images, |_| Ok(3)).is_err(),
             "칸 중간에서 끝난 파일"
         );
         let mut wrong_count = database.clone();
         wrong_count[FILE_HEADER_SIZE + 96 + 8] = 1;
-        assert!(append(&wrong_count, 1, &cover, |_| Ok(0)).is_err());
+        assert!(append(&wrong_count, &images, |_| Ok(0)).is_err());
     }
 }

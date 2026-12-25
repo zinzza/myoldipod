@@ -205,6 +205,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -267,7 +277,6 @@ name = "ipod-cli"
 version = "0.1.0"
 dependencies = [
  "ipod-core",
- "jiff",
  "unicode-width",
 ]
 
@@ -276,8 +285,10 @@ name = "ipod-core"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "fs4",
  "hashab",
  "image",
+ "jiff",
  "lofty",
  "rand",
  "rusqlite",
