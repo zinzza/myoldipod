@@ -1,17 +1,19 @@
 //! 연결된 아이팟 나노 6세대를 USB 장치 목록에서 찾는다. 관리자 권한이 필요 없다.
 //!
 //! 서명에 쓰는 기기 ID(FireWire GUID)는 드라이브 속성에는 없고 USB 일련번호로만 보인다.
-//! 디스크 인터페이스 경로에 그 일련번호가 들어 있으므로, 경로와 드라이브 문자를
-//! 디스크 번호로 이어 붙인다.
+//! 디스크 장치에서 부모 장치를 따라 올라가 USB 장치를 찾고, 드라이브 문자와는 디스크 번호로
+//! 이어 붙인다. Apple 드라이버가 있으면 디스크와 USB 장치 사이에 장치가 하나 더 있다.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
-    CM_Get_Device_Interface_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS,
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_IDW, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS, MAX_DEVICE_ID_LEN,
 };
+use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_InstanceId;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetLogicalDrives, OPEN_EXISTING,
@@ -23,9 +25,8 @@ use windows_sys::Win32::System::Ioctl::{
 
 use crate::DeviceId;
 
-/// 아이팟 나노 6세대의 USB 제조사·제품 ID.
-const NANO_6G_HARDWARE_ID: &str = "VID_05AC&PID_1266";
-const IPOD_DISK_PREFIX: &str = r"\\?\usbstor#disk&ven_apple&prod_ipod";
+/// 아이팟 나노 6세대의 USB 장치 이름에서 일련번호 앞부분. 제조사·제품 ID가 들어 있다.
+const NANO_6G_PREFIX: &str = r"USB\VID_05AC&PID_1266\";
 
 pub(crate) struct FoundDevice {
     pub drive: char,
@@ -39,12 +40,9 @@ pub(crate) fn find_nano_6g() -> io::Result<Vec<FoundDevice>> {
 
     let mut found = Vec::new();
     for path in disk_interface_paths()? {
-        let Some((serial, id)) = parse_ipod_path(&path) else {
+        let Some(id) = ancestors(&path).find_map(|name| nano_6g_id(&name)) else {
             continue;
         };
-        if !is_nano_6g(&serial) {
-            continue;
-        }
         let disk = disk_number(&path)?;
         let matching = drives.iter().filter(|(_, number)| *number == disk);
         found.extend(matching.map(|&(drive, _)| FoundDevice { drive, id }));
@@ -52,26 +50,57 @@ pub(crate) fn find_nano_6g() -> io::Result<Vec<FoundDevice>> {
     Ok(found)
 }
 
-/// `\\?\usbstor#disk&ven_apple&prod_ipod&rev_1.70#<일련번호>&0#{...}`에서 일련번호를 꺼낸다.
-fn parse_ipod_path(path: &str) -> Option<(String, DeviceId)> {
-    let path = path.to_ascii_lowercase();
-    if !path.starts_with(IPOD_DISK_PREFIX) {
-        return None;
-    }
-    let serial = path.split('#').nth(2)?.split('&').next()?;
-    if serial.len() != 16 {
+/// 나노 6세대의 USB 장치 이름이면 그 일련번호를 기기 ID로 바꾼다.
+fn nano_6g_id(instance: &str) -> Option<DeviceId> {
+    let (prefix, serial) = instance.split_at_checked(NANO_6G_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(NANO_6G_PREFIX) || serial.len() != 16 {
         return None;
     }
     let id = u64::from_str_radix(serial, 16).ok()?;
-    Some((serial.to_ascii_uppercase(), id.to_be_bytes()))
+    Some(id.to_be_bytes())
 }
 
-fn is_nano_6g(serial: &str) -> bool {
-    let instance = wide(&format!(r"USB\{NANO_6G_HARDWARE_ID}\{serial}"));
+/// 디스크 장치부터 부모를 따라 올라가며 만나는 장치들의 이름.
+fn ancestors(disk_interface: &str) -> impl Iterator<Item = String> {
+    let parent = |node: &u32| {
+        let mut parent = 0;
+        let result = unsafe { CM_Get_Parent(&mut parent, *node, 0) };
+        (result == CR_SUCCESS).then_some(parent)
+    };
+    std::iter::successors(device_node(disk_interface), parent).filter_map(instance_name)
+}
+
+fn device_node(interface: &str) -> Option<u32> {
+    let interface = wide(interface);
+    let mut name = [0u16; MAX_DEVICE_ID_LEN as usize + 1];
+    let mut size = size_of_val(&name) as u32;
+    let mut kind = 0;
+    let result = unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            interface.as_ptr(),
+            &DEVPKEY_Device_InstanceId,
+            &mut kind,
+            name.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    if result != CR_SUCCESS {
+        return None;
+    }
     let mut node = 0;
-    let result =
-        unsafe { CM_Locate_DevNodeW(&mut node, instance.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
-    result == CR_SUCCESS
+    let result = unsafe { CM_Locate_DevNodeW(&mut node, name.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+    (result == CR_SUCCESS).then_some(node)
+}
+
+fn instance_name(node: u32) -> Option<String> {
+    let mut name = [0u16; MAX_DEVICE_ID_LEN as usize + 1];
+    let result = unsafe { CM_Get_Device_IDW(node, name.as_mut_ptr(), name.len() as u32, 0) };
+    if result != CR_SUCCESS {
+        return None;
+    }
+    let length = name.iter().position(|&unit| unit == 0)?;
+    Some(String::from_utf16_lossy(&name[..length]))
 }
 
 fn drive_letters() -> impl Iterator<Item = char> {
@@ -160,21 +189,46 @@ fn wide(text: &str) -> Vec<u16> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_serial_from_ipod_path() {
-        let path = r"\\?\USBSTOR#Disk&Ven_Apple&Prod_iPod&Rev_1.70#000A270012345678&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}";
-        let (serial, id) = parse_ipod_path(path).unwrap();
-        assert_eq!(serial, "000A270012345678");
-        assert_eq!(id, [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78]);
+    const ID: DeviceId = [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78];
+
+    fn find(chain: &[&str]) -> Option<DeviceId> {
+        chain.iter().find_map(|name| nano_6g_id(name))
     }
 
     #[test]
-    fn ignores_other_disks() {
-        for path in [
-            r"\\?\scsi#disk&ven_nvme&prod_wd#5&1&0&000000#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}",
-            r"\\?\usbstor#disk&ven_apple&prod_ipod&rev_1.70#short&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}",
-        ] {
-            assert!(parse_ipod_path(path).is_none());
+    fn finds_the_serial_above_the_disk() {
+        let plain = [
+            r"USBSTOR\DISK&VEN_APPLE&PROD_IPOD&REV_1.70\000A270012345678&0",
+            r"USB\VID_05AC&PID_1266\000A270012345678",
+            r"USB\ROOT_HUB30\4&1&0&0",
+        ];
+        assert_eq!(find(&plain), Some(ID));
+        // Apple 드라이버가 설치된 PC
+        let composite = [
+            r"USBSTOR\DISK&VEN_APPLE&PROD_IPOD&REV_1.70\7&1&0&000A270012345678&0",
+            r"USB\VID_05ac&PID_1266&MI_00\6&1&0",
+            r"USB\VID_05AC&PID_1266\000A270012345678",
+            r"USB\ROOT_HUB30\4&1&0&0",
+        ];
+        assert_eq!(find(&composite), Some(ID));
+    }
+
+    #[test]
+    fn ignores_other_devices() {
+        let others = [
+            r"USB\VID_05AC&PID_1267\000A270012345678",
+            r"USB\VID_05AC&PID_1266&MI_00\6&1&0",
+            r"USB\VID_05AC&PID_1266\short",
+            r"SCSI\DISK&VEN_NVME&PROD_WD\5&1&0&000000",
+            "HTREE\\ROOT\\0",
+        ];
+        assert_eq!(find(&others), None);
+    }
+
+    #[test]
+    fn walks_up_from_every_disk() {
+        for path in disk_interface_paths().unwrap() {
+            assert!(ancestors(&path).count() > 1, "부모 장치가 있어야 한다");
         }
     }
 }
