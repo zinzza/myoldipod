@@ -19,10 +19,13 @@ pub struct SongEntry {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub album_artist: Option<String>,
     /// 같은 앨범의 곡끼리 같다. 곡마다 아티스트가 다른 앨범도 하나로 본다([`merge_albums`]).
     pub album_id: i64,
     pub duration_ms: u64,
     pub has_artwork: bool,
+    /// 음량을 고르게 맞출 값이 적혀 있는지.
+    pub has_volume: bool,
     pub file_size: u64,
     /// `Music` 폴더 기준 경로.
     pub location: String,
@@ -62,7 +65,9 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
     let mut statement = db.prepare(
         "SELECT item.title, item.artist, item.album, item.total_time_ms, item.artwork_status,
                 location.file_size, location.location, item.pid,
-                item.album_pid
+                item.album_pid, item.album_artist,
+                (SELECT MAX(volume_normalization_energy) FROM avformat_info
+                 WHERE item_pid = item.pid)
          FROM item LEFT JOIN locations.location ON location.item_pid = item.pid
          ORDER BY item.title_order, item.physical_order",
     )?;
@@ -75,8 +80,10 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
                 title: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 artist: row.get(1)?,
                 album: row.get(2)?,
+                album_artist: row.get(9)?,
                 duration_ms: row.get::<_, f64>(3)? as u64,
                 has_artwork: row.get::<_, Option<i64>>(4)? == Some(1),
+                has_volume: row.get::<_, Option<i64>>(10)?.unwrap_or(0) > 0,
                 file_size: row.get::<_, Option<i64>>(5)?.unwrap_or(0) as u64,
                 file_exists: existing.contains(&location.to_lowercase()),
                 location,

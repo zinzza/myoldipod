@@ -15,7 +15,7 @@ arboard = { version = "3.7.0", default-features = false, features = ["image-data
 eframe = "0.38.1"
 ipod-core.workspace = true
 rfd = "0.18.0"
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "symphonia-mp3"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "symphonia-mp3", "symphonia-aac", "symphonia-isomp4"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.24"

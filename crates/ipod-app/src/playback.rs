@@ -30,9 +30,9 @@ struct Playing {
     _device: MixerDeviceSink,
 }
 
-/// MP3를 처음부터 재생한다. 장치를 여는 데 0.5초쯤 걸리므로 화면과 따로 부른다.
-pub fn play_on_speaker(mp3: Vec<u8>) -> Result<Box<dyn Sound>, String> {
-    let song = decode(mp3)?;
+/// 음악 파일의 내용을 처음부터 재생한다. 장치를 여는 데 0.5초쯤 걸리므로 화면과 따로 부른다.
+pub fn play_on_speaker(file: Vec<u8>) -> Result<Box<dyn Sound>, String> {
+    let song = decode(file)?;
     // 이어폰을 꽂아 기본 장치가 바뀌었을 수 있어 재생할 때마다 연다.
     let mut device = DeviceSinkBuilder::open_default_sink().map_err(|_| {
         tr!(
@@ -77,13 +77,14 @@ impl Sound for Playing {
     }
 }
 
-fn decode(mp3: Vec<u8>) -> Result<Decoder<Cursor<Vec<u8>>>, String> {
-    let length = mp3.len() as u64;
+fn decode(file: Vec<u8>) -> Result<Decoder<Cursor<Vec<u8>>>, String> {
+    let length = file.len() as u64;
+    let is_mp4 = file.get(4..8) == Some(b"ftyp");
     Decoder::builder()
-        .with_data(Cursor::new(mp3))
+        .with_data(Cursor::new(file))
         .with_byte_len(length)
         .with_seekable(true)
-        .with_hint("mp3")
+        .with_hint(if is_mp4 { "m4a" } else { "mp3" })
         .build()
         .map_err(|error| error.to_string())
 }
@@ -505,6 +506,19 @@ mod tests {
     }
 
     #[test]
+    fn decodes_m4a() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.m4a");
+        ipod_core::testing::write_m4a(&path, "Title", "Artist", "Album");
+        let mut song = decode(fs::read(&path).unwrap()).unwrap();
+        assert_eq!(song.sample_rate().get(), 44100);
+        song.try_seek(Duration::from_secs(1)).unwrap();
+        let rest: Vec<f32> = song.collect();
+        assert!((80_000..100_000).contains(&rest.len()), "{}", rest.len());
+        assert!(rest.iter().any(|sample| sample.abs() > 0.05));
+    }
+
+    #[test]
     fn decodes_mp3s_only() {
         let folder = tempfile::TempDir::new().unwrap();
         let path = folder.path().join("a.mp3");
@@ -527,7 +541,7 @@ mod tests {
         let mut failed = Vec::new();
         for path in &paths {
             let mp3 = fs::read(path).unwrap();
-            let length = ipod_core::Mp3::read(path).map_or(0, |mp3| mp3.duration_ms());
+            let length = ipod_core::AudioFile::read(path).map_or(0, |mp3| mp3.duration_ms());
             let started = Instant::now();
             let result = decode(mp3).and_then(|mut song| {
                 let middle = Duration::from_millis(length / 2);

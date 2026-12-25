@@ -49,6 +49,13 @@ pub fn empty_nano(root: &Path, id: DeviceId) -> Device {
     Device::new(root, id)
 }
 
+/// 음량을 맞춘 적이 없는 것처럼 되돌린다.
+pub fn forget_volumes(device: &Device) {
+    let db = Connection::open(device.library_dir().join("Library.itdb")).unwrap();
+    let sql = "UPDATE avformat_info SET volume_normalization_energy = 0";
+    db.execute(sql, []).unwrap();
+}
+
 /// 실제 기기의 백업을 폴더 `root`로 복사해 기기를 만든다. 백업에는 음악 파일이 없다.
 pub fn nano_from_backup(backup: &Path, root: &Path) -> Device {
     copy_dir(&backup.join("iPod_Control"), &root.join("iPod_Control"));
@@ -88,6 +95,16 @@ pub fn write_mp3_with_cover(path: &Path, title: &str, png: &[u8]) {
         let picture = Picture::unchecked(png.to_vec()).mime_type(MimeType::Png);
         tag.push_picture(picture.build());
     });
+}
+
+/// 제목, 아티스트, 앨범이 적힌 M4A(AAC)를 만든다. 2초 동안 440Hz 소리가 난다.
+pub fn write_m4a(path: &Path, title: &str, artist: &str, album: &str) {
+    fs::write(path, include_bytes!("testdata/tone.m4a")).unwrap();
+    let mut tag = Tag::new(TagType::Mp4Ilst);
+    tag.set_title(title.to_owned());
+    tag.set_artist(artist.to_owned());
+    tag.set_album(album.to_owned());
+    tag.save_to_path(path, WriteOptions::default()).unwrap();
 }
 
 /// 소리 없는 MP3(MPEG-1 Layer III, 128kbps, 44.1kHz) 약 2.6초를 만든다.

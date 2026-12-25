@@ -1,6 +1,6 @@
 //! 곡 추가와 목록을 가짜 기기에서, 그리고 실제 기기 백업의 사본에서 확인한다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,11 +11,13 @@ use tempfile::TempDir;
 
 use crate::add::add_songs_within;
 use crate::artwork::tests::png;
+use crate::loudness::Loudness;
 use crate::sort::sort_key;
-use crate::testing::{empty_nano, nano_from_backup, write_tagged_mp3};
+use crate::testing::{empty_nano, forget_volumes, nano_from_backup, write_m4a, write_tagged_mp3};
 use crate::{
-    AddedSong, Backup, BackupReason, BackupStore, Cover, Device, DeviceId, Error, Mp3, Playlist,
-    PlaylistEdit, Progress, SongEntry, SongToAdd, add_songs, edit_playlists, embedded_cover,
+    AddedSong, AudioFile, Backup, BackupReason, BackupStore, Cover, Device, DeviceId, Error,
+    Exported, Listing, Playlist, PlaylistEdit, Progress, SongEdit, SongEntry, SongToAdd,
+    Unplayable, add_songs, edit_playlists, edit_songs, embedded_cover, export_songs, level_volumes,
     list_songs, remove_songs, set_covers,
 };
 
@@ -48,14 +50,14 @@ impl Fixture {
         Connection::open(self.device.library_dir().join(name)).unwrap()
     }
 
-    fn mp3(&self, name: &str, tag: impl FnOnce(&mut Tag)) -> Mp3 {
+    fn mp3(&self, name: &str, tag: impl FnOnce(&mut Tag)) -> AudioFile {
         let path = self.temp.path().join(name);
         write_tagged_mp3(&path, tag);
-        Mp3::read(&path).unwrap()
+        AudioFile::read(&path).unwrap()
     }
 
-    fn add(&self, mp3: &Mp3, cover: Option<&Cover>) -> Result<AddedSong, Error> {
-        let mut added = self.add_all(&[SongToAdd { mp3, cover }])?;
+    fn add(&self, mp3: &AudioFile, cover: Option<&Cover>) -> Result<AddedSong, Error> {
+        let mut added = self.add_all(&[SongToAdd { audio: mp3, cover }])?;
         Ok(added.remove(0))
     }
 
@@ -331,7 +333,7 @@ fn adds_many_songs_at_once_sharing_covers() {
     let songs: Vec<_> = mp3s
         .iter()
         .zip(covers)
-        .map(|(mp3, cover)| SongToAdd { mp3, cover })
+        .map(|(mp3, cover)| SongToAdd { audio: mp3, cover })
         .collect();
     let mut steps = Vec::new();
     let added = add_songs(
@@ -340,6 +342,7 @@ fn adds_many_songs_at_once_sharing_covers() {
         &fixture.new_backup_dir(),
         |progress| {
             steps.push(match progress {
+                Progress::Measuring { done, count } => format!("재기 {done}/{count}"),
                 Progress::Preparing => "준비".to_owned(),
                 Progress::Copying {
                     index,
@@ -353,7 +356,19 @@ fn adds_many_songs_at_once_sharing_covers() {
     .unwrap();
     assert_eq!(
         steps,
-        ["준비", "0/4 C", "1/4 A", "2/4 D", "3/4 B", "마무리"]
+        [
+            "재기 0/4",
+            "재기 1/4",
+            "재기 2/4",
+            "재기 3/4",
+            "재기 4/4",
+            "준비",
+            "0/4 C",
+            "1/4 A",
+            "2/4 D",
+            "3/4 B",
+            "마무리"
+        ]
     );
     let with_artwork: Vec<_> = added.iter().map(|song| song.has_artwork).collect();
     assert_eq!(with_artwork, [true, true, true, false]);
@@ -383,7 +398,7 @@ fn writes_nothing_when_space_is_short() {
     let fixture = Fixture::new();
     let mp3 = fixture.mp3("song.mp3", song("Title", "Artist", "Album"));
     let songs = [SongToAdd {
-        mp3: &mp3,
+        audio: &mp3,
         cover: None,
     }];
     let mut before = BTreeMap::new();
@@ -458,7 +473,7 @@ fn rolls_back_when_writing_fails() {
 
     let other = fixture.mp3("other.mp3", song("Other", "Artist", "Album"));
     let songs = [&mp3, &other].map(|mp3| SongToAdd {
-        mp3,
+        audio: mp3,
         cover: Some(&cover),
     });
     let error = fixture.add_all(&songs).unwrap_err();
@@ -478,7 +493,7 @@ fn refuses_a_device_with_a_wrong_signature() {
     let other = Device::new(fixture.device.root(), [1; 8]);
     let backup = fixture.temp.path().join("backup");
     let songs = [SongToAdd {
-        mp3: &mp3,
+        audio: &mp3,
         cover: None,
     }];
     assert!(add_songs(&other, &songs, &backup, |_| {}).is_err());
@@ -486,12 +501,106 @@ fn refuses_a_device_with_a_wrong_signature() {
 }
 
 #[test]
-fn rejects_files_that_are_not_mp3() {
+fn explains_files_the_ipod_cannot_play() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("fake.mp3");
-    fs::write(&path, b"not an mp3 file at all").unwrap();
-    assert!(Mp3::read(&path).is_err());
+    let reason = |contents: &[u8]| {
+        fs::write(&path, contents).unwrap();
+        match AudioFile::read(&path) {
+            Err(Error::Unplayable { reason, .. }) => reason,
+            other => panic!("{other:?}"),
+        }
+    };
+    let tone = include_bytes!("testdata/tone.m4a").to_vec();
+    let mut protected = tone.clone();
+    let codec = tone.windows(4).position(|name| name == b"mp4a").unwrap();
+    protected[codec..codec + 4].copy_from_slice(b"drms");
+    for (contents, expected) in [
+        (&b"not an mp3 file at all"[..], Unplayable::NotAudio),
+        (&tone[..200], Unplayable::NotAudio),
+        (include_bytes!("testdata/lossless.m4a"), Unplayable::Codec),
+        (&protected, Unplayable::Protected),
+    ] {
+        assert_eq!(reason(contents), expected);
+    }
+    let missing = AudioFile::read(&temp.path().join("missing.mp3"));
+    assert!(matches!(missing, Err(Error::File { .. })));
     assert!(Cover::decode(b"not an image").is_err());
+}
+
+#[test]
+fn adds_m4a_files() {
+    let fixture = Fixture::new();
+    let path = fixture.temp.path().join("tone.m4a");
+    write_m4a(&path, "Tone", "Artist", "Album");
+    let m4a = AudioFile::read(&path).unwrap();
+    assert_eq!(m4a.tags.title, "Tone");
+    assert!((1900..2200).contains(&m4a.duration_ms()));
+    let mp3 = fixture.mp3("a.mp3", song("A", "Artist", "Album"));
+    let songs = [&m4a, &mp3, &m4a].map(|audio| SongToAdd { audio, cover: None });
+    let added = fixture.add_all(&songs).unwrap();
+    assert_consistent(&fixture.device);
+    let extensions = added.iter().map(|song| song.path.extension().unwrap());
+    assert_eq!(extensions.collect::<Vec<_>>(), ["m4a", "mp3", "m4a"]);
+    assert_eq!(fs::read(&added[0].path).unwrap(), fs::read(&path).unwrap());
+
+    let formats = "SELECT audio_format FROM avformat_info ORDER BY rowid";
+    assert_eq!(fixture.library_numbers(formats), [502, 301, 502]);
+    let kinds = "SELECT COUNT(*) FROM location_kind_map";
+    assert_eq!(fixture.library_numbers(kinds), [2]);
+    let locations = fixture.library("Locations.itdb");
+    let codes = numbers(
+        &locations,
+        "SELECT DISTINCT extension FROM location ORDER BY 1",
+    );
+    assert_eq!(codes, [0x4d34_4120, 0x4d50_3320]);
+    let used = numbers(
+        &locations,
+        "SELECT DISTINCT kind_id FROM location ORDER BY 1",
+    );
+    assert_eq!(used, [1, 2]);
+}
+
+#[test]
+fn levels_volumes() {
+    let fixture = Fixture::new();
+    let path = fixture.temp.path().join("tone.m4a");
+    write_m4a(&path, "Tone", "Artist", "Album");
+    let mut tone = AudioFile::read(&path).unwrap();
+    fixture.add(&tone, None).unwrap();
+    let energies = |fixture: &Fixture| {
+        let sql = "SELECT volume_normalization_energy FROM avformat_info ORDER BY rowid";
+        fixture.library_numbers(sql)
+    };
+    // ffmpeg로 잰 크기는 -21.9 LUFS다. 3.9dB 키우는 값은 407이다.
+    let tone_energy = energies(&fixture)[0];
+    assert!((400..415).contains(&tone_energy), "{tone_energy}");
+    // 미리 잰 값이 있으면 다시 재지 않는다.
+    tone.loudness = Some(Loudness(1234));
+    fixture.add(&tone, None).unwrap();
+    assert_eq!(energies(&fixture), [tone_energy, 1234]);
+
+    // 예전에 넣은 곡에도 적는다. 읽을 수 없는 곡은 그대로 둔다.
+    let broken = fixture.mp3("broken.mp3", song("Broken", "Artist", "Album"));
+    let broken = fixture.add(&broken, None).unwrap();
+    fs::write(&broken.path, "not a song").unwrap();
+    forget_volumes(&fixture.device);
+    let listing = list_songs(&fixture.device).unwrap();
+    assert!(listing.songs.iter().all(|song| !song.has_volume));
+    let songs: Vec<&SongEntry> = listing.songs.iter().collect();
+    let mut steps = Vec::new();
+    let backup = fixture.new_backup_dir();
+    let leveled = level_volumes(&fixture.device, &songs, &backup, |done| steps.push(done));
+    assert_eq!((leveled.unwrap(), steps), (2, vec![1, 2, 3]));
+    assert_eq!(energies(&fixture), [tone_energy, tone_energy, 0]);
+    assert_consistent(&fixture.device);
+    let listing = list_songs(&fixture.device).unwrap();
+    let missing = listing.songs.iter().filter(|song| !song.has_volume);
+    assert_eq!(
+        missing.map(|song| &song.title[..]).collect::<Vec<_>>(),
+        ["Broken"]
+    );
+    assert!(backup.exists());
 }
 
 #[test]
@@ -518,7 +627,9 @@ fn fills_and_replaces_covers() {
     for title in ["A", "B", "C"] {
         let mp3 = fixture.mp3(&format!("{title}.mp3"), song(title, "Artist", "Album"));
         let cover = (title != "C").then_some(&red);
-        fixture.add_all(&[SongToAdd { mp3: &mp3, cover }]).unwrap();
+        fixture
+            .add_all(&[SongToAdd { audio: &mp3, cover }])
+            .unwrap();
     }
     assert_eq!(fixture.images(), [(100, 1), (101, 1)]);
     let music = fixture.song("C");
@@ -717,7 +828,7 @@ fn removes_songs_and_restores_their_files() {
         .iter()
         .zip(songs)
         .map(|(mp3, (.., has_cover))| SongToAdd {
-            mp3,
+            audio: mp3,
             cover: has_cover.then_some(&red),
         })
         .collect();
@@ -1021,7 +1132,7 @@ fn keeps_existing_songs_of_a_real_backup() {
     let rest: Vec<_> = mp3s[1..]
         .iter()
         .map(|mp3| SongToAdd {
-            mp3,
+            audio: mp3,
             cover: Some(&cover),
         })
         .collect();
@@ -1058,4 +1169,243 @@ fn rows_without_order(db: &Connection) -> BTreeMap<i64, Vec<rusqlite::types::Val
         Ok((row.get("pid")?, values))
     });
     rows.unwrap().map(Result::unwrap).collect()
+}
+
+fn album_edit(artist: &str, album: &str) -> SongEdit {
+    SongEdit {
+        artist: Some(artist.into()),
+        album: Some(album.into()),
+        ..SongEdit::default()
+    }
+}
+
+#[test]
+fn edits_songs() {
+    let fixture = Fixture::new();
+    let cover = Cover::decode(&png(64, 64, [9, 9, 9])).unwrap();
+    let songs = [
+        ("Apple", "beta", "Same"),
+        ("Banana", "beta", "Same"),
+        ("Cherry", "Alpha", "Other"),
+        ("Date", "Zed", "Last"),
+    ];
+    for (title, artist, album) in songs {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), song(title, artist, album));
+        let cover = (title == "Apple").then_some(&cover);
+        fixture.add(&mp3, cover).unwrap();
+    }
+    let edit = |titles: &[&str], edit: &SongEdit| {
+        let songs = fixture.ids(titles);
+        edit_songs(&fixture.device, &songs, edit, &fixture.new_backup_dir()).unwrap();
+        assert_consistent(&fixture.device);
+    };
+
+    // 제목만 고치면 자리만 바뀐다.
+    let before = fixture.song("Apple");
+    let title = SongEdit {
+        title: Some("  The Zebra ".into()),
+        ..SongEdit::default()
+    };
+    edit(&["Apple"], &title);
+    let after = fixture.song("The Zebra");
+    assert_eq!((after.id, after.album_id), (before.id, before.album_id));
+    assert!(after.has_artwork);
+    let titles: Vec<String> = list_songs(&fixture.device)
+        .unwrap()
+        .songs
+        .into_iter()
+        .map(|song| song.title)
+        .collect();
+    assert_eq!(titles, ["Banana", "Cherry", "Date", "The Zebra"]);
+
+    // 대소문자만 고쳐도 기준 표에 적힌다. 옛 표기를 쓰는 곡이 있으면 그 표기를 남긴다.
+    let names = "SELECT COUNT(*) FROM track_artist WHERE name = 'BETA'";
+    edit(&["Banana"], &album_edit("BETA", "Same"));
+    assert_eq!(fixture.library_numbers(names), [0]);
+    edit(&["The Zebra"], &album_edit("BETA", "Same"));
+    assert_eq!(fixture.library_numbers(names), [1]);
+
+    // 사진을 가진 곡이 다른 앨범으로 옮겨 가면 두 앨범의 대표 사진이 바뀐다.
+    edit(&["The Zebra", "Cherry"], &album_edit("Mixed", "New"));
+    let artwork = fixture.library_numbers("SELECT artwork_item_pid FROM album ORDER BY name");
+    assert_eq!(artwork, [0, before.id, 0]);
+    let moved = [fixture.song("The Zebra"), fixture.song("Cherry")];
+    assert_eq!(moved[0].album_id, moved[1].album_id);
+    let artists = "SELECT COUNT(*) FROM track_artist WHERE name = 'Alpha'";
+    assert_eq!(fixture.library_numbers(artists), [0], "곡이 없는 이름");
+
+    // 빈 글자는 지운다는 뜻이다. 제목은 지우지 않는다.
+    let clear = SongEdit {
+        title: Some(" ".into()),
+        ..album_edit("", "")
+    };
+    edit(&["The Zebra", "Date"], &clear);
+    let cleared = fixture.song("The Zebra");
+    assert_eq!((cleared.artist, cleared.album), (None, None));
+
+    // 앨범 아티스트를 적으면 아티스트가 달라도 한 앨범이 된다.
+    let compilation = SongEdit {
+        album: Some("Best".into()),
+        album_artist: Some("Various".into()),
+        ..SongEdit::default()
+    };
+    edit(&["Banana", "Cherry", "Date"], &compilation);
+    let best = "SELECT item_count FROM album WHERE name = 'Best'";
+    assert_eq!(fixture.library_numbers(best), [3]);
+    assert_eq!(fixture.song("Banana").artist.as_deref(), Some("BETA"));
+    assert_eq!(
+        fixture.song("Cherry").album_artist.as_deref(),
+        Some("Various")
+    );
+}
+
+#[test]
+fn editing_leaves_other_files_alone() {
+    let fixture = Fixture::new();
+    let mp3 = fixture.mp3("a.mp3", song("A", "Artist", "Album"));
+    fixture.add(&mp3, None).unwrap();
+    let before = fixture.device_contents();
+    let songs = fixture.ids(&["A"]);
+    let edit = album_edit("Someone", "Else");
+    let backup = fixture.new_backup_dir();
+    edit_songs(&fixture.device, &songs, &edit, &backup).unwrap();
+    let after = fixture.device_contents();
+    let changed: Vec<_> = before
+        .iter()
+        .filter(|(path, contents)| after.get(*path) != Some(contents))
+        .map(|(path, _)| path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(changed, ["Library.itdb"]);
+    Backup::open(&backup)
+        .unwrap()
+        .restore(&fixture.device)
+        .unwrap();
+    assert_eq!(fixture.device_contents(), before);
+    let missing = edit_songs(&fixture.device, &[1], &edit, &fixture.new_backup_dir());
+    assert!(matches!(missing, Err(Error::SongNotFound)));
+}
+
+#[test]
+#[ignore = "실제 아이팟의 백업이 필요하다"]
+fn edits_song_info_of_a_real_backup() {
+    let backup = std::env::var("MYOLDIPOD_BACKUP").expect("MYOLDIPOD_BACKUP에 백업 폴더를 적는다");
+    let fixture = Fixture::from_backup(Path::new(&backup));
+    let before = list_songs(&fixture.device).unwrap();
+    let songs: Vec<&SongEntry> = before.songs.iter().step_by(30).collect();
+    let ids: Vec<i64> = songs.iter().map(|song| song.id).collect();
+    let edit = |ids: &[i64], edit: &SongEdit| {
+        edit_songs(&fixture.device, ids, edit, &fixture.new_backup_dir()).unwrap();
+        assert_consistent(&fixture.device);
+    };
+    let temporary = SongEdit {
+        title: Some("Middle Title".into()),
+        album_artist: Some("Middle Band".into()),
+        ..album_edit("한글 가수", "Middle Album")
+    };
+    edit(&ids, &temporary);
+    let edited = list_songs(&fixture.device).unwrap();
+    let albums = edited.songs.iter().filter(|song| ids.contains(&song.id));
+    let albums: BTreeSet<i64> = albums.map(|song| song.album_id).collect();
+    assert_eq!(albums.len(), 1);
+
+    // 하나씩 되돌리면 순서까지 처음과 같아진다.
+    for song in songs {
+        let text = |text: &Option<String>| Some(text.clone().unwrap_or_default());
+        let original = SongEdit {
+            title: Some(song.title.clone()),
+            artist: text(&song.artist),
+            album: text(&song.album),
+            album_artist: text(&song.album_artist),
+        };
+        edit(&[song.id], &original);
+    }
+    let after = list_songs(&fixture.device).unwrap();
+    let names = |listing: &Listing| -> BTreeMap<i64, [Option<String>; 4]> {
+        let songs = listing.songs.iter();
+        songs
+            .map(|song| {
+                let names = [
+                    Some(song.title.clone()),
+                    song.artist.clone(),
+                    song.album.clone(),
+                    song.album_artist.clone(),
+                ];
+                (song.id, names)
+            })
+            .collect()
+    };
+    assert_eq!(names(&after), names(&before));
+    let order = |listing: &Listing| listing.songs.iter().map(|song| song.id).collect::<Vec<_>>();
+    assert_eq!(order(&after), order(&before));
+    assert_eq!(after.by_artist, before.by_artist);
+    assert_eq!(after.by_album, before.by_album);
+}
+
+#[test]
+fn exports_songs_without_overwriting() {
+    let fixture = Fixture::new();
+    let songs = [
+        ("AC/DC: \"Live?\"", "The <Band>", "Album"),
+        ("AC/DC* \"Live?\"", "The <Band>", "Album"),
+        ("Dots...", "", "Album"),
+        ("con", "", "Album"),
+        ("Gone", "Artist", "Album"),
+    ];
+    for (i, (title, artist, album)) in songs.iter().enumerate() {
+        let name = format!("{i}.mp3");
+        fixture
+            .add(&fixture.mp3(&name, song(title, artist, album)), None)
+            .unwrap();
+    }
+    let gone = fixture
+        .device
+        .music_dir()
+        .join(fixture.song("Gone").location);
+    fs::remove_file(gone).unwrap();
+    let before = fixture.device_contents();
+    let folder = fixture.temp.path().join("exported");
+    fs::create_dir(&folder).unwrap();
+    let theirs = folder.join("Dots.mp3");
+    fs::write(&theirs, "사용자의 다른 파일").unwrap();
+
+    let listing = list_songs(&fixture.device).unwrap();
+    let all: Vec<&SongEntry> = listing.songs.iter().collect();
+    let export = || export_songs(&fixture.device, &all, &folder, |_, _| {}).unwrap();
+    let expected = Exported {
+        saved: 4,
+        existing: 0,
+        missing: 1,
+    };
+    assert_eq!(export(), expected);
+    let mut names: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Dots (2).mp3",
+            "Dots.mp3",
+            "The _Band_ - AC_DC_ _Live__ (2).mp3",
+            "The _Band_ - AC_DC_ _Live__.mp3",
+            "_con.mp3"
+        ]
+    );
+    let saved = fs::read(folder.join("Dots (2).mp3")).unwrap();
+    let location = &fixture.song("Dots...").location;
+    assert_eq!(
+        saved,
+        fs::read(fixture.device.music_dir().join(location)).unwrap()
+    );
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "사용자의 다른 파일");
+
+    // 다시 저장하면 같은 파일은 늘지 않는다.
+    let expected = Exported {
+        saved: 0,
+        existing: 4,
+        missing: 1,
+    };
+    assert_eq!(export(), expected);
+    assert_eq!(fixture.device_contents(), before);
 }

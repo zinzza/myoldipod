@@ -11,3 +11,16 @@ license = "MIT"
 [workspace.dependencies]
 hashab = { path = "crates/hashab" }
 ipod-core = { path = "crates/ipod-core" }
+
+# 소리를 해독하고 재는 코드는 최적화하지 않으면 테스트가 몹시 느리다.
+[profile.dev.package.ebur128]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3

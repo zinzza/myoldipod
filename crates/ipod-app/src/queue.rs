@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{self, TextureHandle};
-use ipod_core::{Cover, Listing, Mp3, Tags};
+use ipod_core::{AudioFile, Cover, Listing, Loudness, Tags};
 
 /// 화면에 그릴 수 있는 표지. 여러 곡이 함께 쓴다.
 #[derive(Clone)]
@@ -47,7 +47,7 @@ impl TagFields {
 
 pub struct QueuedSong {
     pub id: u64,
-    mp3: Mp3,
+    audio: AudioFile,
     pub fields: TagFields,
     pub art: Option<Art>,
     /// 사용자가 직접 정했으면 그 값. 아니면 아이팟에 없는 곡만 넣는다.
@@ -56,7 +56,7 @@ pub struct QueuedSong {
 
 impl QueuedSong {
     pub fn path(&self) -> &Path {
-        &self.mp3.path
+        &self.audio.path
     }
 
     pub fn file_name(&self) -> String {
@@ -65,7 +65,7 @@ impl QueuedSong {
     }
 
     pub fn duration_ms(&self) -> u64 {
-        self.mp3.duration_ms()
+        self.audio.duration_ms()
     }
 
     pub fn is_on_ipod(&self, known: &KnownSongs) -> bool {
@@ -101,28 +101,28 @@ impl QueuedSong {
         self.path().parent() == other.path().parent()
     }
 
-    /// 고친 태그를 반영한 MP3.
-    fn edited(&self) -> Mp3 {
+    /// 고친 태그를 반영한 곡.
+    fn edited(&self) -> AudioFile {
         let text = |value: &str| {
             let value = value.trim();
             (!value.is_empty()).then(|| value.to_owned())
         };
-        let mut mp3 = self.mp3.clone();
-        mp3.tags.title = text(&self.fields.title).unwrap_or_else(|| {
+        let mut audio = self.audio.clone();
+        audio.tags.title = text(&self.fields.title).unwrap_or_else(|| {
             let stem = self.path().file_stem().unwrap_or_default();
             stem.to_string_lossy().into_owned()
         });
-        mp3.tags.artist = text(&self.fields.artist);
-        mp3.tags.album = text(&self.fields.album);
-        mp3.tags.album_artist = text(&self.fields.album_artist);
-        mp3
+        audio.tags.artist = text(&self.fields.artist);
+        audio.tags.album = text(&self.fields.album);
+        audio.tags.album_artist = text(&self.fields.album_artist);
+        audio
     }
 }
 
 /// 기기에 넣는 작업에 넘길 곡.
 pub struct ReadySong {
     pub id: u64,
-    pub mp3: Mp3,
+    pub audio: AudioFile,
     pub cover: Option<Arc<Cover>>,
 }
 
@@ -147,7 +147,7 @@ impl Queue {
     }
 
     pub fn push(&mut self, ctx: &egui::Context, song: ReadSong) {
-        if self.contains(&song.mp3.path) {
+        if self.contains(&song.audio.path) {
             return;
         }
         let art = song.cover.map(|cover| {
@@ -161,12 +161,19 @@ impl Queue {
         self.next_id += 1;
         self.songs.push(QueuedSong {
             id: self.next_id,
-            fields: TagFields::new(&song.mp3.tags),
-            mp3: song.mp3,
+            fields: TagFields::new(&song.audio.tags),
+            audio: song.audio,
             art,
             choice: None,
         });
         self.selected.get_or_insert(self.next_id);
+    }
+
+    /// 곡을 담아 두는 동안 잰 소리 크기를 적는다.
+    pub fn set_loudness(&mut self, path: &Path, loudness: Loudness) {
+        if let Some(song) = self.songs.iter_mut().find(|song| song.path() == path) {
+            song.audio.loudness = Some(loudness);
+        }
     }
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut QueuedSong> {
@@ -232,7 +239,7 @@ impl Queue {
             .filter(|song| song.is_included(known))
             .map(|song| ReadySong {
                 id: song.id,
-                mp3: song.edited(),
+                audio: song.edited(),
                 cover: song.art.as_ref().map(|art| art.cover.clone()),
             })
             .collect()
@@ -263,7 +270,7 @@ impl KnownSongs {
 
 /// 디스크에서 읽은 곡.
 pub struct ReadSong {
-    pub mp3: Mp3,
+    pub audio: AudioFile,
     pub cover: Option<Arc<Cover>>,
 }
 
@@ -276,14 +283,14 @@ pub struct SongReader {
 
 impl SongReader {
     pub fn read(&mut self, path: &Path) -> Result<ReadSong, ipod_core::Error> {
-        let mut mp3 = Mp3::read(path)?;
+        let mut audio = AudioFile::read(path)?;
         // 큰 그림을 곡마다 들고 있지 않도록 꺼내 온다.
-        let cover = match mp3.embedded_cover.take() {
+        let cover = match audio.embedded_cover.take() {
             Some(bytes) => self.embedded(bytes),
             None => None,
         };
         let cover = cover.or_else(|| self.folder(path.parent()?));
-        Ok(ReadSong { mp3, cover })
+        Ok(ReadSong { audio, cover })
     }
 
     fn embedded(&mut self, bytes: Vec<u8>) -> Option<Arc<Cover>> {
@@ -314,11 +321,14 @@ impl SongReader {
     }
 }
 
+/// 넣을 수 있는 음악 파일의 확장자.
+pub const SONG_EXTENSIONS: [&str; 2] = ["mp3", "m4a"];
+
 /// 끌어다 놓은 것들을 종류별로 나눈 결과.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Dropped {
     /// 이름순. 폴더는 안쪽까지 뒤진다.
-    pub mp3s: Vec<PathBuf>,
+    pub songs: Vec<PathBuf>,
     pub images: Vec<PathBuf>,
     /// 다룰 수 없는 파일 수. 폴더 안에 있던 것은 세지 않는다.
     pub others: usize,
@@ -328,21 +338,21 @@ pub fn sort_dropped(paths: &[PathBuf]) -> Dropped {
     let mut dropped = Dropped::default();
     for path in paths {
         if path.is_dir() {
-            find_mp3s(path, &mut dropped.mp3s);
-        } else if has_extension(path, &["mp3"]) {
-            dropped.mp3s.push(path.clone());
+            find_songs(path, &mut dropped.songs);
+        } else if has_extension(path, &SONG_EXTENSIONS) {
+            dropped.songs.push(path.clone());
         } else if has_extension(path, &["jpg", "jpeg", "png"]) {
             dropped.images.push(path.clone());
         } else {
             dropped.others += 1;
         }
     }
-    dropped.mp3s.sort();
-    dropped.mp3s.dedup();
+    dropped.songs.sort();
+    dropped.songs.dedup();
     dropped
 }
 
-fn find_mp3s(folder: &Path, found: &mut Vec<PathBuf>) {
+fn find_songs(folder: &Path, found: &mut Vec<PathBuf>) {
     // 읽을 수 없는 폴더는 건너뛴다.
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -354,8 +364,8 @@ fn find_mp3s(folder: &Path, found: &mut Vec<PathBuf>) {
         };
         let path = entry.path();
         if kind.is_dir() {
-            find_mp3s(&path, found);
-        } else if kind.is_file() && has_extension(&path, &["mp3"]) {
+            find_songs(&path, found);
+        } else if kind.is_file() && has_extension(&path, &SONG_EXTENSIONS) {
             found.push(path);
         }
     }

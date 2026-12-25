@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 
 mod add;
 mod artwork;
+mod audio;
 mod backup;
 mod change;
 mod covers;
 mod device;
+mod edit;
+mod export;
 mod lang;
 mod library;
 mod list;
-mod mp3;
+mod loudness;
 mod playlist;
 mod remove;
 mod signature;
@@ -23,19 +26,24 @@ mod store;
 pub mod testing;
 #[cfg(windows)]
 mod usb;
+mod volume;
 
 pub use add::{AddedSong, Progress, SongToAdd, add_songs};
 pub use artwork::{Cover, Thumbnail};
+pub use audio::{AudioFile, Tags, Unplayable};
 pub use backup::{Backup, RestoreReport};
 pub use covers::{embedded_cover, set_covers};
 pub use device::{Device, SignatureReport};
+pub use edit::{SongEdit, edit_songs};
+pub use export::{Exported, export_songs};
 pub use hashab::DeviceId;
 pub use lang::{Language, plural};
 pub use list::{Listing, SongEntry, list_songs};
-pub use mp3::{Mp3, Tags};
+pub use loudness::{Loudness, measure_loudness};
 pub use playlist::{Playlist, PlaylistEdit, edit_playlists};
 pub use remove::remove_songs;
 pub use store::{BackupReason, BackupStore};
+pub use volume::level_volumes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -54,10 +62,10 @@ pub enum Error {
         path: PathBuf,
     },
     OtherDevice,
-    NotMp3(PathBuf),
-    Mp3 {
+    /// 아이팟에 넣을 수 없는 음악 파일.
+    Unplayable {
         path: PathBuf,
-        source: lofty::error::FileParseError,
+        reason: Unplayable,
     },
     Cover(#[source] image::ImageError),
     Staging(#[source] io::Error),
@@ -115,19 +123,9 @@ impl fmt::Display for Error {
                 "다른 아이팟의 백업입니다"
             )
             .to_owned(),
-            Self::NotMp3(path) => {
+            Self::Unplayable { path, reason } => {
                 let path = path.display();
-                trf!(
-                    "Not an MP3 file, or its audio could not be read: {path}",
-                    "MP3 파일이 아니거나 재생 정보를 읽을 수 없습니다: {path}"
-                )
-            }
-            Self::Mp3 { path, source } => {
-                let path = path.display();
-                trf!(
-                    "{path}: could not read the tags: {source}",
-                    "{path}: 태그를 읽지 못했습니다: {source}"
-                )
+                trf!("This file {reason}: {path}", "{reason}: {path}")
             }
             Self::Cover(error) => trf!(
                 "Could not read the picture: {error}",

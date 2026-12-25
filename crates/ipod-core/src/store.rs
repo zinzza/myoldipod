@@ -15,17 +15,21 @@ pub enum BackupReason {
     Adding,
     Covers,
     Deleting,
+    Editing,
     Playlists,
+    Volume,
     Restoring,
 }
 
 impl BackupReason {
     /// (까닭, 폴더 이름의 끝, v0.2.1까지 쓰던 끝)
-    const SUFFIXES: [(Self, &str, &str); 5] = [
+    const SUFFIXES: [(Self, &str, &str); 7] = [
         (Self::Adding, "_before-adding", "_추가전"),
         (Self::Covers, "_before-covers", "_사진전"),
         (Self::Deleting, "_before-deleting", "_삭제전"),
+        (Self::Editing, "_before-editing", "_before-editing"),
         (Self::Playlists, "_before-playlists", "_재생목록전"),
+        (Self::Volume, "_before-volume", "_before-volume"),
         (Self::Restoring, "_before-restoring", "_복원전"),
     ];
 

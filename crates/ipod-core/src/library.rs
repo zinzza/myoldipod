@@ -7,9 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::audio::{AudioFile, Format};
 use crate::change::Change;
 use crate::device::MUSIC_DIR;
-use crate::mp3::Mp3;
+use crate::edit::SongEdit;
 use crate::sort::{sort_key, sort_name};
 use crate::{Device, Error, FileContext};
 
@@ -21,8 +22,26 @@ pub(crate) const ORDER_STEP: i64 = 100;
 const DEVICE_EPOCH: u64 = 978_307_200;
 /// 'FILE'.
 const LOCATION_TYPE_FILE: u32 = u32::from_be_bytes(*b"FILE");
-/// 'MP3 '.
-const EXTENSION_MP3: u32 = u32::from_be_bytes(*b"MP3 ");
+
+impl Format {
+    /// `Locations.itdb`에 적는 네 글자 코드.
+    fn extension(self) -> u32 {
+        u32::from_be_bytes(match self {
+            Self::Mp3 => *b"MP3 ",
+            Self::Aac => *b"M4A ",
+        })
+    }
+
+    /// `location_kind_map`에 적힌 종류의 앞부분과, 없을 때 새로 적을 이름.
+    ///
+    /// iTunes는 자기 언어로 적으므로("MPEG 오디오 파일") 앞부분만 견준다.
+    fn kind(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Mp3 => ("MPEG%", "MPEG audio file"),
+            Self::Aac => ("AAC%", "AAC audio file"),
+        }
+    }
+}
 
 pub(crate) const LIBRARY: &str = "Library.itdb";
 pub(crate) const LOCATIONS: &str = "Locations.itdb";
@@ -36,11 +55,13 @@ pub(crate) struct Staged<'a> {
 /// DB에 넣을 곡.
 pub(crate) struct NewSong<'a> {
     pub id: i64,
-    pub mp3: &'a Mp3,
+    pub audio: &'a AudioFile,
     pub file_size: u64,
     /// `Music` 폴더 기준 경로. 예: `F07/ABCD.mp3`
     pub location: &'a str,
     pub artwork: Option<u32>,
+    /// `Loudness`의 값. 재지 못했으면 0.
+    pub energy: i64,
     /// 2001년 1월 1일(UTC)부터 센 초.
     pub now: i64,
 }
@@ -86,11 +107,16 @@ impl<'a> Staged<'a> {
 }
 
 pub(crate) fn add(change: &mut Change, songs: &[NewSong]) -> Result<(), Error> {
-    change.edit(LIBRARY, |db| {
-        songs.iter().try_for_each(|song| add_to_library(db, song))
+    let kinds = change.edit(LIBRARY, |db| {
+        let kinds = songs.iter().map(|song| {
+            add_to_library(db, song)?;
+            find_or_add_kind(db, song.audio.format)
+        });
+        kinds.collect::<Result<Vec<_>, _>>()
     })?;
     change.edit(LOCATIONS, |db| {
-        songs.iter().try_for_each(|song| add_to_locations(db, song))
+        let mut songs = songs.iter().zip(kinds);
+        songs.try_for_each(|(song, kind)| add_to_locations(db, song, kind))
     })?;
     change.edit(DYNAMIC, |db| {
         for song in songs {
@@ -152,20 +178,7 @@ pub(crate) fn remove(
         )?;
     }
 
-    // 곡이 없어진 이름을 지운다. iTunes가 남겨 둔 이름 없는 행은 그대로 둔다.
-    db.execute_batch(
-        "DELETE FROM album WHERE pid NOT IN (SELECT album_pid FROM item)
-             AND (name IS NOT NULL
-                  OR artist_pid NOT IN (SELECT pid FROM artist WHERE name IS NULL)
-                     AND artist_pid NOT IN (SELECT artist_pid FROM item));
-         DELETE FROM artist WHERE name IS NOT NULL
-             AND pid NOT IN (SELECT artist_pid FROM item);
-         DELETE FROM track_artist WHERE name IS NOT NULL
-             AND pid NOT IN (SELECT track_artist_pid FROM item);
-         DELETE FROM composer WHERE name IS NOT NULL
-             AND pid NOT IN (SELECT composer_pid FROM item);
-         DELETE FROM genre_map WHERE id NOT IN (SELECT genre_id FROM item);",
-    )?;
+    remove_unused_names(db)?;
     for (album, track_artist, genre) in groups {
         refresh_counts(db, album, track_artist, genre)?;
     }
@@ -182,17 +195,7 @@ pub(crate) fn remove(
                FROM item_to_container)
          WHERE item_to_container.rowid = moved;",
     )?;
-    for (columns, step) in [
-        (TITLE_ORDER, ORDER_STEP),
-        (TRACK_ARTIST_ORDER, ORDER_STEP),
-        (ARTIST_ORDER, ORDER_STEP),
-        (ALBUM_ORDER, ORDER_STEP),
-        (COMPOSER_ORDER, ORDER_STEP),
-        (ITEM_GENRE_ORDER, ORDER_STEP),
-        (GENRE_ORDER, 1),
-    ] {
-        close_gaps(db, columns, step)?;
-    }
+    close_all_gaps(db)?;
 
     for playlist in playlists {
         db.execute(
@@ -204,6 +207,194 @@ pub(crate) fn remove(
         "UPDATE track_size_calc SET size = MAX(size - ?, 0) WHERE kind = 'audio'",
         [size],
     )?;
+    Ok(())
+}
+
+/// `Library.itdb`에 있는 곡들의 정보를 고친다.
+pub(crate) fn edit(
+    db: &Transaction,
+    songs: &BTreeSet<i64>,
+    edit: &SongEdit,
+    now: i64,
+) -> Result<(), Error> {
+    let mut groups = BTreeSet::new();
+    for &song in songs {
+        edit_song(db, song, edit, now, &mut groups)?;
+    }
+    remove_unused_names(db)?;
+    for (album, track_artist, genre) in groups {
+        refresh_counts(db, album, track_artist, genre)?;
+        // 대표 사진을 가진 곡이 앨범을 떠났거나, 사진이 있는 곡이 새로 들어왔을 수 있다.
+        db.execute(
+            "UPDATE album SET artwork_item_pid = COALESCE(
+                 (SELECT pid FROM item WHERE album_pid = album.pid AND artwork_status = 1
+                  ORDER BY physical_order LIMIT 1), 0)
+             WHERE pid = ? AND is_unknown = 0
+                 AND COALESCE(artwork_item_pid, 0) NOT IN
+                     (SELECT pid FROM item WHERE album_pid = album.pid)",
+            [album],
+        )?;
+    }
+    close_all_gaps(db)
+}
+
+/// 고치기 전과 고친 뒤에 곡이 속한 (앨범, 아티스트, 장르)를 `groups`에 담는다.
+fn edit_song(
+    db: &Transaction,
+    song: i64,
+    edit: &SongEdit,
+    now: i64,
+    groups: &mut BTreeSet<(i64, i64, i64)>,
+) -> Result<(), Error> {
+    type Names = [Option<String>; 4];
+    let row: Option<(Names, (i64, i64, i64))> = db
+        .query_row(
+            "SELECT title, artist, album, album_artist, album_pid, track_artist_pid, genre_id
+             FROM item WHERE pid = ?",
+            [song],
+            |row| {
+                let names = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
+                Ok((names, (row.get(4)?, row.get(5)?, row.get(6)?)))
+            },
+        )
+        .optional()?;
+    let ([title, artist, album, album_artist], group) = row.ok_or(Error::SongNotFound)?;
+    groups.insert(group);
+
+    let new_title = edit.title.as_deref().map(str::trim);
+    if let Some(new) = new_title.filter(|new| !new.is_empty())
+        && title.as_deref() != Some(new)
+    {
+        // 지금 제목이 새 제목의 자리를 정하는 데 끼지 않게 먼저 비운다.
+        db.execute(
+            "UPDATE item SET title_order = NULL, sort_title = NULL WHERE pid = ?",
+            [song],
+        )?;
+        let order = order_of_title(db, new)?;
+        db.execute(
+            "UPDATE item SET title = ?, sort_title = ?, title_order = ?, date_modified = ?
+             WHERE pid = ?",
+            params![new, sort_name(new), order, now, song],
+        )?;
+    }
+
+    let changed = |new: &Option<String>, old: &Option<String>| match new {
+        None => old.clone(),
+        Some(new) => Some(new.trim().to_owned()).filter(|new| !new.is_empty()),
+    };
+    let new_artist = changed(&edit.artist, &artist);
+    let new_album = changed(&edit.album, &album);
+    let new_album_artist = changed(&edit.album_artist, &album_artist);
+    if (&new_artist, &new_album, &new_album_artist) == (&artist, &album, &album_artist) {
+        return Ok(());
+    }
+    let (artist, album) = (new_artist.as_deref(), new_album.as_deref());
+    let album_artist = new_album_artist.as_deref();
+    let track_artist = find_or_add_track_artist(db, artist)?;
+    let artist_entry = find_or_add_artist(db, album_artist.or(artist))?;
+    let album_entry = find_or_add_album(db, album, &artist_entry)?;
+    db.execute(
+        "UPDATE item SET artist = :artist, album = :album, album_artist = :album_artist,
+             sort_artist = :sort_artist, sort_album = :sort_album,
+             sort_album_artist = :sort_album_artist,
+             track_artist_pid = :track_artist_pid, artist_pid = :artist_pid,
+             album_pid = :album_pid, artist_order = :artist_order,
+             album_artist_order = :album_artist_order, album_order = :album_order,
+             date_modified = :now
+         WHERE pid = :pid",
+        rusqlite::named_params! {
+            ":artist": artist,
+            ":album": album,
+            ":album_artist": album_artist,
+            ":sort_artist": artist.map(sort_name),
+            ":sort_album": album.map(sort_name),
+            ":sort_album_artist": album_artist.map(sort_name),
+            ":track_artist_pid": track_artist.id,
+            ":artist_pid": artist_entry.id,
+            ":album_pid": album_entry.id,
+            ":artist_order": item_order(db, "track_artist", &track_artist)?,
+            ":album_artist_order": item_order(db, "artist", &artist_entry)?,
+            ":album_order": item_order(db, "album", &album_entry)?,
+            ":now": now,
+            ":pid": song,
+        },
+    )?;
+    groups.insert((album_entry.id, track_artist.id, group.2));
+    for (table, reference, text, entry, name) in [
+        (
+            "track_artist",
+            "track_artist_pid",
+            "artist",
+            &track_artist,
+            artist,
+        ),
+        (
+            "artist",
+            "artist_pid",
+            "COALESCE(album_artist, artist)",
+            &artist_entry,
+            album_artist.or(artist),
+        ),
+        ("album", "album_pid", "album", &album_entry, album),
+    ] {
+        if let Some(name) = name {
+            respell(db, table, reference, text, entry.id, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// 이름은 대소문자를 가리지 않고 찾는다. 그래서 대소문자만 고쳤으면 기준 표의 표기도 바꿔야
+/// 기기에 보인다. 옛 표기를 쓰는 곡이 남아 있으면 그대로 둔다.
+fn respell(
+    db: &Transaction,
+    table: &str,
+    reference: &str,
+    text: &str,
+    id: i64,
+    name: &str,
+) -> Result<(), Error> {
+    db.execute(
+        &format!(
+            "UPDATE {table} SET name = ?1, sort_name = ?2
+             WHERE pid = ?3 AND name <> ?1 AND NOT EXISTS
+                 (SELECT 1 FROM item WHERE {reference} = ?3 AND {text} IS NOT ?1)"
+        ),
+        params![name, sort_name(name), id],
+    )?;
+    Ok(())
+}
+
+/// 곡이 없어진 이름을 지운다. iTunes가 남겨 둔 이름 없는 행은 그대로 둔다.
+fn remove_unused_names(db: &Transaction) -> Result<(), Error> {
+    Ok(db.execute_batch(
+        "DELETE FROM album WHERE pid NOT IN (SELECT album_pid FROM item)
+             AND (name IS NOT NULL
+                  OR artist_pid NOT IN (SELECT pid FROM artist WHERE name IS NULL)
+                     AND artist_pid NOT IN (SELECT artist_pid FROM item));
+         DELETE FROM artist WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT artist_pid FROM item);
+         DELETE FROM track_artist WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT track_artist_pid FROM item);
+         DELETE FROM composer WHERE name IS NOT NULL
+             AND pid NOT IN (SELECT composer_pid FROM item);
+         DELETE FROM genre_map WHERE id NOT IN (SELECT genre_id FROM item);",
+    )?)
+}
+
+/// 이름을 지우거나 고친 뒤 정렬 번호에 빈 번호가 없게 다시 적는다.
+fn close_all_gaps(db: &Transaction) -> Result<(), Error> {
+    for (columns, step) in [
+        (TITLE_ORDER, ORDER_STEP),
+        (TRACK_ARTIST_ORDER, ORDER_STEP),
+        (ARTIST_ORDER, ORDER_STEP),
+        (ALBUM_ORDER, ORDER_STEP),
+        (COMPOSER_ORDER, ORDER_STEP),
+        (ITEM_GENRE_ORDER, ORDER_STEP),
+        (GENRE_ORDER, 1),
+    ] {
+        close_gaps(db, columns, step)?;
+    }
     Ok(())
 }
 
@@ -239,7 +430,7 @@ fn close_gaps(db: &Transaction, columns: &[OrderColumn], step: i64) -> Result<()
     Ok(())
 }
 
-fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
+fn add_to_locations(db: &Transaction, song: &NewSong, kind: i64) -> Result<(), Error> {
     let base: i64 = db
         .query_row(
             "SELECT id FROM base_location WHERE path = ?",
@@ -251,13 +442,6 @@ fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
             "Locations.itdb has no music folder",
             "Locations.itdb에 음악 폴더가 없습니다",
         ))?;
-    let kind: Option<i64> = db
-        .query_row(
-            "SELECT kind_id FROM location WHERE extension = ? LIMIT 1",
-            [EXTENSION_MP3],
-            |row| row.get(0),
-        )
-        .optional()?;
     db.execute(
         "INSERT INTO location (item_pid, sub_id, base_location_id, location_type, location,
                                extension, kind_id, date_created, file_size)
@@ -267,8 +451,8 @@ fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
             base,
             LOCATION_TYPE_FILE,
             song.location,
-            EXTENSION_MP3,
-            kind.unwrap_or(1),
+            song.audio.format.extension(),
+            kind,
             song.now,
             song.file_size as i64,
         ],
@@ -276,8 +460,29 @@ fn add_to_locations(db: &Transaction, song: &NewSong) -> Result<(), Error> {
     Ok(())
 }
 
+/// 파일 종류의 번호. `Locations.itdb`의 `kind_id`가 가리킨다.
+fn find_or_add_kind(db: &Transaction, format: Format) -> Result<i64, Error> {
+    let (pattern, name) = format.kind();
+    let existing = db
+        .query_row(
+            "SELECT id FROM location_kind_map WHERE kind LIKE ? ORDER BY id LIMIT 1",
+            [pattern],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = next_id(db, "location_kind_map", "id")?;
+    db.execute(
+        "INSERT INTO location_kind_map (id, kind) VALUES (?, ?)",
+        params![id, name],
+    )?;
+    Ok(id)
+}
+
 fn add_to_library(db: &Transaction, song: &NewSong) -> Result<(), Error> {
-    let tags = &song.mp3.tags;
+    let tags = &song.audio.tags;
     let title_order = order_of_title(db, &tags.title)?;
     let track_artist = find_or_add_track_artist(db, tags.artist.as_deref())?;
     let album_artist_name = tags.album_artist.as_deref().or(tags.artist.as_deref());
@@ -318,7 +523,7 @@ fn add_to_library(db: &Transaction, song: &NewSong) -> Result<(), Error> {
             ":year": tags.year,
             ":artwork_status": if song.artwork.is_some() { 1 } else { 2 },
             ":artwork": song.artwork.unwrap_or(0),
-            ":duration": song.mp3.duration_ms as f64,
+            ":duration": song.audio.duration_ms as f64,
             ":track": tags.track,
             ":track_count": tags.track_count,
             ":disc": tags.disc,
@@ -349,22 +554,24 @@ fn add_to_library(db: &Transaction, song: &NewSong) -> Result<(), Error> {
     )?;
 
     // MPEG-1은 301, 그보다 낮은 샘플레이트를 쓰는 MPEG-2는 302다.
-    let audio_format = if song.mp3.sample_rate >= 32000 {
-        301
-    } else {
-        302
+    // AAC의 502는 실제 기기에서 보지 못했고 libgpod가 적는 값을 따랐다.
+    let audio_format = match song.audio.format {
+        Format::Mp3 if song.audio.sample_rate >= 32000 => 301,
+        Format::Mp3 => 302,
+        Format::Aac => 502,
     };
     db.execute(
         "INSERT INTO avformat_info (item_pid, sub_id, audio_format, bit_rate, channels, sample_rate,
              duration, gapless_heuristic_info, gapless_encoding_delay, gapless_encoding_drain,
              gapless_last_frame_resynch, analysis_inhibit_flags, audio_fingerprint,
              volume_normalization_energy)
-         VALUES (?, 0, ?, ?, 0, ?, 0, 0, 0, 0, 0, 0, 0, 0)",
+         VALUES (?, 0, ?, ?, 0, ?, 0, 0, 0, 0, 0, 0, 0, ?)",
         params![
             song.id,
             audio_format,
-            song.mp3.bit_rate,
-            f64::from(song.mp3.sample_rate),
+            song.audio.bit_rate,
+            f64::from(song.audio.sample_rate),
+            song.energy,
         ],
     )?;
     db.execute(

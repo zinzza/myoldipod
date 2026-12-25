@@ -1,10 +1,10 @@
 //! 앱의 상태와 창 전체의 배치.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, Sense, vec2};
-use ipod_core::{Device, plural, tr, trf};
+use ipod_core::{Device, Exported, SongEntry, plural, tr, trf};
 
 use crate::covers::google_images;
 use crate::keys;
@@ -12,9 +12,10 @@ use crate::library_view::Thumbnails;
 use crate::picker::{self, CoverPicker, Image};
 use crate::playback::{Command, Playback, Track, TrackId};
 use crate::playlists::Playlists;
-use crate::queue::{Art, KnownSongs, Queue, sort_dropped};
+use crate::queue::{Art, KnownSongs, Queue, SONG_EXTENSIONS, sort_dropped};
 use crate::selection::Selection;
 use crate::settings::{Settings, SettingsFile};
+use crate::tag_view::{self, TagEditor};
 use crate::theme::{self, Palette, icon};
 use crate::work::{BackupInfo, Library, Message, Services, Worker};
 use crate::{add_view, backup_view, library_view, playlist_view};
@@ -26,7 +27,7 @@ pub struct App {
     pub(crate) tab: Tab,
     /// 아이팟에 읽거나 쓰는 중인 일.
     pub(crate) busy: Option<Busy>,
-    /// 읽고 있는 MP3 가운데 남은 수.
+    /// 읽고 있는 음악 파일 가운데 남은 수.
     pub(crate) unread: usize,
     /// 읽지 못한 파일의 이름.
     unreadable: Vec<String>,
@@ -41,6 +42,8 @@ pub struct App {
     editing: Option<Device>,
     /// 고른 곡을 지울지 묻고 있는지.
     pub(crate) confirm_remove: bool,
+    /// 정보를 고치고 있는 곡들.
+    pub(crate) tag_editor: Option<TagEditor>,
     /// 복원할지 묻고 있는 백업.
     pub(crate) confirm_restore: Option<BackupInfo>,
     /// 지울지 묻고 있는 백업들.
@@ -107,6 +110,8 @@ impl CoverTarget {
 pub(crate) enum FileDialog {
     Songs,
     Folder,
+    /// 이 곡들을 저장할 폴더.
+    Export(Vec<i64>),
     /// 이 곡들에 쓸 표지.
     Cover(CoverTarget),
 }
@@ -132,6 +137,7 @@ impl App {
             settings_file,
             editing: None,
             confirm_remove: false,
+            tag_editor: None,
             confirm_restore: None,
             confirm_delete: Vec::new(),
             picker: None,
@@ -218,6 +224,55 @@ impl App {
             self.begin(tr!(
                 "Backing up and deleting songs…",
                 "백업하고 곡을 지우는 중…"
+            ));
+        }
+    }
+
+    /// 곡들을 PC의 폴더에 저장한다. 고른 순서와 상관없이 제목 순서로 저장한다.
+    pub(crate) fn export_songs(&mut self, songs: &[i64], folder: PathBuf) {
+        let Connection::Connected(connected) = &self.connection else {
+            return;
+        };
+        let Some(Ok(library)) = &connected.library else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        let all = library.listing.songs.iter();
+        let songs = all.filter(|song| songs.contains(&song.id)).cloned();
+        self.worker
+            .export_songs(&connected.device, songs.collect(), folder);
+        self.begin(tr!("Copying songs to this PC…", "곡을 PC에 저장하는 중…"));
+    }
+
+    /// 소리 크기를 잰 적이 없는 곡들의 음량을 맞춘다.
+    pub(crate) fn level_volumes(&mut self) {
+        let Connection::Connected(connected) = &self.connection else {
+            return;
+        };
+        let Some(Ok(library)) = &connected.library else {
+            return;
+        };
+        let songs = library.listing.songs.iter();
+        let songs = songs.filter(|song| needs_volume(song)).cloned().collect();
+        self.worker.level_volumes(&connected.device, songs);
+        self.begin(tr!(
+            "Measuring how loud the songs are…",
+            "곡마다 소리 크기를 재는 중…"
+        ));
+    }
+
+    /// 창에서 고친 곡 정보를 아이팟에 쓴다.
+    pub(crate) fn save_tags(&mut self) {
+        let editor = self.tag_editor.take();
+        if let (Connection::Connected(connected), Some(editor)) = (&self.connection, editor) {
+            let songs = editor.songs().to_vec();
+            self.worker
+                .edit_songs(&connected.device, songs, editor.edit());
+            self.begin(tr!(
+                "Backing up and saving song info…",
+                "백업하고 곡 정보를 쓰는 중…"
             ));
         }
     }
@@ -337,6 +392,7 @@ impl App {
     fn is_covered(&self, ctx: &egui::Context) -> bool {
         self.picker.is_some()
             || self.confirm_remove
+            || self.tag_editor.is_some()
             || self.confirm_restore.is_some()
             || !self.confirm_delete.is_empty()
             || egui::Popup::is_any_open(ctx)
@@ -466,7 +522,7 @@ impl App {
             };
             if target.len() > 0 {
                 self.worker.read_cover_file(target, image.clone());
-            } else if dropped.mp3s.is_empty() {
+            } else if dropped.songs.is_empty() {
                 self.notify(Err(tr!(
                     "Select the songs that should use this picture first.",
                     "그림을 표지로 쓸 곡을 먼저 골라 주세요."
@@ -474,7 +530,7 @@ impl App {
                 .into()));
             }
         }
-        let mut songs = dropped.mp3s;
+        let mut songs = dropped.songs;
         let found = songs.len();
         songs.retain(|path| !self.queue.contains(path));
         if songs.is_empty() {
@@ -487,8 +543,8 @@ impl App {
                 .into()));
             } else if dropped.others > 0 || has_folder {
                 self.notify(Err(tr!(
-                    "No MP3s were found.",
-                    "넣을 수 있는 MP3를 찾지 못했습니다."
+                    "No MP3 or M4A files were found.",
+                    "넣을 수 있는 MP3나 M4A를 찾지 못했습니다."
                 )
                 .into()));
             }
@@ -533,20 +589,21 @@ impl App {
                 self.unread = self.unread.saturating_sub(1);
                 self.queue.push(ctx, *song);
             }
-            Message::SongUnreadable(path) => {
+            Message::SongMeasured(path, loudness) => self.queue.set_loudness(&path, loudness),
+            Message::SongUnreadable(path, reason) => {
                 self.unread = self.unread.saturating_sub(1);
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 self.unreadable.push(name.into_owned());
                 self.notify(Err(match &self.unreadable[..] {
                     [name] => trf!(
-                        "Skipped {name}, which can't be read as an MP3",
-                        "건너뛴 파일: {name} (MP3로 읽을 수 없습니다)"
+                        "Skipped {name}, which {reason}",
+                        "건너뛴 파일: {name} ({reason})"
                     ),
                     [name, rest @ ..] => {
                         let count = rest.len();
                         trf!(
-                            "Skipped {name} and {count} more, which can't be read as MP3s",
-                            "건너뛴 파일: {name} 외 {count}개 (MP3로 읽을 수 없습니다)"
+                            "Skipped {name} and {count} more, which can't be added",
+                            "건너뛴 파일: {name} 외 {count}개 (넣을 수 없는 파일입니다)"
                         )
                     }
                     [] => return,
@@ -619,6 +676,33 @@ impl App {
                         "{count}곡을 지웠습니다. ‘백업’ 화면에서 되돌릴 수 있습니다."
                     )
                 }));
+            }
+            Message::SongsEdited(count) => {
+                self.finish(count.map(|count| {
+                    let songs = plural(count, "song");
+                    trf!("Updated {songs}.", "{count}곡의 정보를 고쳤습니다.")
+                }));
+            }
+            Message::VolumesLeveled(result) => {
+                self.finish(result.map(|(leveled, failed)| {
+                    let songs = plural(leveled, "song");
+                    let mut text = trf!(
+                        "Leveled {songs}. Turn on Settings > Music > Sound Check on your iPod to hear it.",
+                        "{leveled}곡의 음량을 맞췄습니다. 아이팟의 설정 > 음악에서 ‘음량 자동 조절’을 켜야 들립니다."
+                    );
+                    if failed > 0 {
+                        let songs = plural(failed, "song");
+                        text += &trf!(
+                            " ({songs} couldn't be read)",
+                            " (읽을 수 없는 {failed}곡은 뺐습니다)"
+                        );
+                    }
+                    text
+                }));
+            }
+            Message::Exported(result, folder) => {
+                self.busy = None;
+                self.notify(result.map(|exported| describe_export(exported, &folder)));
             }
             Message::PlaylistsSaved(result) => {
                 if result.is_ok() {
@@ -713,6 +797,7 @@ impl App {
         self.confirm_restore = None;
         self.confirm_delete.clear();
         self.confirm_remove = false;
+        self.tag_editor = None;
         // 잠깐 뽑았다 다시 꽂아도 고르던 사진과 재생목록이 남게 한다.
         if let Connection::Connected(connected) = &self.connection
             && self.editing.as_ref() != Some(&connected.device)
@@ -784,7 +869,7 @@ impl App {
         }
         match dialog {
             FileDialog::Songs => {
-                let window = window.add_filter("MP3", &["mp3"]);
+                let window = window.add_filter("MP3, M4A", &SONG_EXTENSIONS);
                 if let Some(paths) = window.pick_files() {
                     self.open_files(&paths);
                 }
@@ -792,6 +877,11 @@ impl App {
             FileDialog::Folder => {
                 if let Some(path) = window.pick_folder() {
                     self.open_files(&[path]);
+                }
+            }
+            FileDialog::Export(songs) => {
+                if let Some(folder) = window.pick_folder() {
+                    self.export_songs(&songs, folder);
                 }
             }
             FileDialog::Cover(target) => {
@@ -1035,12 +1125,44 @@ impl eframe::App for App {
         backup_view::show_confirmation(self, &ctx);
         backup_view::show_delete_confirmation(self, &ctx);
         library_view::show_confirmation(self, &ctx);
+        tag_view::show(self, &ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             drop_hint(&ctx);
         }
         self.handle_keys(&ctx);
         self.show_file_dialog(frame);
     }
+}
+
+/// 음량을 맞출 수 있는데 아직 맞추지 않은 곡인지.
+pub(crate) fn needs_volume(song: &SongEntry) -> bool {
+    song.file_exists && !song.has_volume
+}
+
+fn describe_export(exported: Exported, folder: &Path) -> String {
+    let Exported {
+        saved,
+        existing,
+        missing,
+    } = exported;
+    let (songs, folder) = (plural(saved, "song"), folder.display());
+    let mut text = trf!(
+        "Copied {songs} to {folder}",
+        "{saved}곡을 저장했습니다: {folder}"
+    );
+    if existing > 0 {
+        text += &trf!(
+            " ({existing} already there)",
+            " (이미 있는 {existing}곡은 그대로 두었습니다)"
+        );
+    }
+    if missing > 0 {
+        text += &trf!(
+            " ({missing} without a music file)",
+            " (음악 파일이 없는 {missing}곡은 뺐습니다)"
+        );
+    }
+    text
 }
 
 fn drop_hint(ctx: &egui::Context) {
@@ -1054,8 +1176,8 @@ fn drop_hint(ctx: &egui::Context) {
     let above = center - vec2(0.0, 64.0);
     painter.text(above, align, icon::MUSIC, theme::icon_font(44.0), white);
     let songs = tr!(
-        "Drop MP3s or folders to add them to the list",
-        "MP3나 폴더를 놓으면 목록에 담깁니다"
+        "Drop songs or folders to add them to the list",
+        "음악 파일이나 폴더를 놓으면 목록에 담깁니다"
     );
     let pictures = tr!(
         "Drop a picture to use it as the cover of the selected songs",

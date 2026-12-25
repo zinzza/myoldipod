@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use crate::change::{Change, MusicFiles};
 use crate::library::LIBRARY;
-use crate::{Cover, Device, Error, Mp3};
+use crate::{AudioFile, Cover, Device, Error};
 
 /// 곡들에 앨범 사진을 넣는다. 이미 있던 사진은 새 사진으로 바뀐다.
 ///
@@ -56,10 +56,10 @@ pub fn set_covers(
     change.write(backup_dir, &MusicFiles::default(), free_space, |_| {})
 }
 
-/// 기기의 음악 파일 안에 들어 있는 앨범 사진. 없거나 MP3가 아니면 `None`.
+/// 기기의 음악 파일 안에 들어 있는 앨범 사진. 없거나 읽을 수 없으면 `None`.
 ///
 /// `location`은 `SongEntry::location`이다.
 pub fn embedded_cover(device: &Device, location: &str) -> Option<Cover> {
-    let mp3 = Mp3::read(&device.music_dir().join(location)).ok()?;
-    Cover::decode(&mp3.embedded_cover?).ok()
+    let song = AudioFile::read(&device.music_dir().join(location)).ok()?;
+    Cover::decode(&song.embedded_cover?).ok()
 }

@@ -1,4 +1,4 @@
-//! MyOldIPod: 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는 앱.
+//! MyOldIPod: 아이팟 나노 6세대에 음악과 앨범 사진을 넣는 앱.
 
 // 배포용 빌드에서는 검은 명령줄 창을 함께 띄우지 않는다.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -16,6 +16,7 @@ mod playlists;
 mod queue;
 mod selection;
 mod settings;
+mod tag_view;
 #[cfg(test)]
 mod tests;
 mod theme;

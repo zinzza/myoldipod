@@ -79,8 +79,8 @@ fn empty(app: &mut App, ui: &mut Ui) {
         ui,
         icon::MUSIC,
         tr!(
-            "Drop MP3s or folders here",
-            "MP3 파일이나 폴더를 여기에 끌어다 놓으세요"
+            "Drop MP3s, M4As or folders here",
+            "MP3·M4A 파일이나 폴더를 여기에 끌어다 놓으세요"
         ),
         tr!(
             "You can check the tags and covers before anything is copied",

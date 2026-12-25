@@ -1,6 +1,7 @@
 //! 오래 걸리는 일을 화면과 따로 처리하고 결과를 메시지로 돌려준다.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -8,9 +9,10 @@ use std::time::Duration;
 
 use eframe::egui;
 use ipod_core::{
-    Backup, BackupReason, BackupStore, Cover, Device, Error, Listing, PlaylistEdit, Progress,
-    RestoreReport, SongToAdd, add_songs, edit_playlists, embedded_cover, list_songs, remove_songs,
-    set_covers, tr, trf,
+    Backup, BackupReason, BackupStore, Cover, Device, Error, Exported, Listing, Loudness,
+    PlaylistEdit, Progress, RestoreReport, SongEdit, SongEntry, SongToAdd, add_songs,
+    edit_playlists, edit_songs, embedded_cover, export_songs, level_volumes, list_songs,
+    measure_loudness, remove_songs, set_covers, tr, trf,
 };
 
 use crate::app::CoverTarget;
@@ -34,7 +36,7 @@ pub struct Services {
     pub covers: CoverSearch,
     /// 다른 프로그램에서 복사한 그림.
     pub clipboard: Box<dyn Fn() -> Option<Cover> + Send + Sync>,
-    /// MP3를 재생한다.
+    /// 음악 파일의 내용을 재생한다.
     pub speaker: Box<Speaker>,
 }
 
@@ -44,7 +46,10 @@ pub enum Message {
     Library(Device, Box<Result<Library, String>>),
     Backups(Device, Result<Vec<BackupInfo>, String>),
     SongRead(Box<ReadSong>),
-    SongUnreadable(PathBuf),
+    /// 담아 둔 곡의 소리 크기.
+    SongMeasured(PathBuf, Loudness),
+    /// 넣을 수 없는 파일과 그 까닭.
+    SongUnreadable(PathBuf, String),
     Progress(String, Option<f32>),
     Added(Result<Vec<u64>, String>),
     BackedUp(Result<PathBuf, String>),
@@ -56,6 +61,12 @@ pub enum Message {
     CoversWritten(Result<usize, String>),
     /// 지운 곡 수.
     SongsRemoved(Result<usize, String>),
+    /// 정보를 고친 곡 수.
+    SongsEdited(Result<usize, String>),
+    /// 음량을 맞춘 곡 수와 소리를 잴 수 없던 곡 수.
+    VolumesLeveled(Result<(usize, usize), String>),
+    /// PC에 저장한 결과와 그 폴더.
+    Exported(Result<Exported, String>, PathBuf),
     PlaylistsSaved(Result<(), String>),
     /// 음악 파일 안에서 찾은 사진과 그 사진이 들어 있던 곡들.
     EmbeddedCovers(Vec<(Arc<Cover>, Vec<i64>)>),
@@ -122,6 +133,8 @@ pub struct Worker {
     clipboard: Arc<dyn Fn() -> Option<Cover> + Send + Sync>,
     speaker: Arc<Speaker>,
     eject: Arc<Eject>,
+    /// 담아 둔 곡의 소리를 재는 일을 멈추게 한다.
+    stop_measuring: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -141,6 +154,7 @@ impl Worker {
             clipboard: services.clipboard.into(),
             speaker: services.speaker.into(),
             eject: services.eject.into(),
+            stop_measuring: Arc::default(),
         };
         (worker, services.settings)
     }
@@ -183,29 +197,49 @@ impl Worker {
         });
     }
 
+    /// 곡들을 읽어 화면에 보낸 뒤, 넣을 때 기다리지 않도록 소리 크기를 미리 잰다.
     pub fn read_songs(&self, paths: Vec<PathBuf>) {
+        let stop = self.stop_measuring.clone();
         self.spawn(move |outbox| {
             let mut reader = SongReader::default();
+            let mut readable = Vec::new();
             for path in paths {
                 let message = match reader.read(&path) {
-                    Ok(song) => Message::SongRead(Box::new(song)),
-                    Err(_) => Message::SongUnreadable(path),
+                    Ok(song) => {
+                        readable.push(path);
+                        Message::SongRead(Box::new(song))
+                    }
+                    Err(Error::Unplayable { reason, .. }) => {
+                        Message::SongUnreadable(path, reason.to_string())
+                    }
+                    Err(_) => {
+                        let reason = tr!("can't be opened", "열 수 없습니다");
+                        Message::SongUnreadable(path, reason.to_owned())
+                    }
                 };
                 if !outbox.send(message) {
                     return;
                 }
             }
+            measure_loudness(&readable, &stop, |index, loudness| {
+                if let Some(loudness) = loudness {
+                    outbox.send(Message::SongMeasured(readable[index].clone(), loudness));
+                }
+            });
         });
     }
 
-    pub fn add_songs(&self, device: &Device, songs: Vec<ReadySong>) {
+    pub fn add_songs(&mut self, device: &Device, songs: Vec<ReadySong>) {
+        // 남은 곡은 넣으면서 잰다. 두 군데에서 재느라 느려지지 않게 한다.
+        self.stop_measuring.store(true, Ordering::Relaxed);
+        self.stop_measuring = Arc::default();
         let device = device.clone();
         let store = self.backups.clone();
         self.spawn(move |outbox| {
             let to_add: Vec<SongToAdd> = songs
                 .iter()
                 .map(|song| SongToAdd {
-                    mp3: &song.mp3,
+                    audio: &song.audio,
                     cover: song.cover.as_deref(),
                 })
                 .collect();
@@ -252,6 +286,63 @@ impl Worker {
                     .map(|()| songs.len())
                     .map_err(|error| error.to_string()),
             ));
+        });
+    }
+
+    pub fn edit_songs(&self, device: &Device, songs: Vec<i64>, edit: SongEdit) {
+        let device = device.clone();
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let backup_dir = store.new_dir(BackupReason::Editing);
+            let result = edit_songs(&device, &songs, &edit, &backup_dir);
+            outbox.send(Message::SongsEdited(
+                result
+                    .map(|()| songs.len())
+                    .map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    /// 곡들을 PC의 폴더에 저장한다. 아이팟은 읽기만 한다.
+    pub fn export_songs(&self, device: &Device, songs: Vec<SongEntry>, folder: PathBuf) {
+        let device = device.clone();
+        self.spawn(move |outbox| {
+            let songs: Vec<&SongEntry> = songs.iter().collect();
+            let report = |index: usize, song: &SongEntry| {
+                let (number, count, title) = (index + 1, songs.len(), &song.title);
+                let label = trf!(
+                    "Copying {number} of {count}: {title}",
+                    "{number}/{count} 저장하는 중: {title}"
+                );
+                let fraction = index as f32 / count as f32;
+                outbox.send(Message::Progress(label, Some(fraction)));
+            };
+            let result = export_songs(&device, &songs, &folder, report);
+            let result = result.map_err(|error| error.to_string());
+            outbox.send(Message::Exported(result, folder));
+        });
+    }
+
+    /// 아이팟에 있는 곡들의 소리 크기를 재고, 음량을 맞출 값을 적는다.
+    pub fn level_volumes(&self, device: &Device, songs: Vec<SongEntry>) {
+        let device = device.clone();
+        let store = self.backups.clone();
+        self.spawn(move |outbox| {
+            let songs: Vec<&SongEntry> = songs.iter().collect();
+            let count = songs.len();
+            let report = |done: usize| {
+                let label = trf!(
+                    "Measuring how loud the songs are… {done}/{count}",
+                    "곡마다 소리 크기를 재는 중… {done}/{count}"
+                );
+                let fraction = 0.95 * done as f32 / count as f32;
+                outbox.send(Message::Progress(label, Some(fraction)));
+            };
+            let backup_dir = store.new_dir(BackupReason::Volume);
+            let result = level_volumes(&device, &songs, &backup_dir, report)
+                .map(|leveled| (leveled, count - leveled))
+                .map_err(|error| error.to_string());
+            outbox.send(Message::VolumesLeveled(result));
         });
     }
 
@@ -347,8 +438,8 @@ impl Worker {
     pub fn play(&self, generation: u64, path: PathBuf) {
         let speaker = self.speaker.clone();
         self.spawn(move |outbox| {
-            let mp3 = std::fs::read(&path).map_err(|error| error.to_string());
-            let sound = mp3.and_then(|mp3| speaker(mp3));
+            let song = std::fs::read(&path).map_err(|error| error.to_string());
+            let sound = song.and_then(|song| speaker(song));
             outbox.send(Message::Playing(generation, sound));
         });
     }
@@ -517,9 +608,16 @@ fn watch_devices(find: &dyn Fn() -> Result<Vec<Device>, Error>, outbox: &Outbox)
 
 fn describe(progress: Progress) -> (String, f32) {
     match progress {
+        Progress::Measuring { done, count } => {
+            let label = trf!(
+                "Measuring how loud the songs are… {done}/{count}",
+                "곡마다 소리 크기를 재는 중… {done}/{count}"
+            );
+            (label, 0.15 * done as f32 / count as f32)
+        }
         Progress::Preparing => {
             let label = tr!("Backing up and preparing…", "준비하고 백업하는 중…");
-            (label.to_owned(), 0.0)
+            (label.to_owned(), 0.15)
         }
         Progress::Copying {
             index,
@@ -531,7 +629,7 @@ fn describe(progress: Progress) -> (String, f32) {
                 "Adding {number} of {count}: {title}",
                 "{number}/{count} 넣는 중: {title}"
             );
-            (label, 0.05 + 0.9 * index as f32 / count as f32)
+            (label, 0.2 + 0.75 * index as f32 / count as f32)
         }
         Progress::Finishing => {
             let label = tr!(

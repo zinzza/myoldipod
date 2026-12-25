@@ -38,10 +38,13 @@ pub mod icon {
     pub const DEVICE: &str = "\u{e88e}";
     pub const RESTORE: &str = "\u{e7a7}";
     pub const SAVE: &str = "\u{e74e}";
+    pub const EDIT: &str = "\u{e70f}";
+    pub const EXPORT: &str = "\u{e896}";
     pub const PLAY: &str = "\u{f5b0}";
     pub const PAUSE: &str = "\u{f8ae}";
     pub const PREVIOUS: &str = "\u{e892}";
     pub const NEXT: &str = "\u{e893}";
+    pub const LEVEL: &str = "\u{e9e9}";
     pub const VOLUME: &str = "\u{e767}";
 }
 
@@ -500,9 +503,21 @@ pub fn modal(ctx: &egui::Context, name: &'static str) -> egui::Modal {
 
 /// 창 아래의 단추들. 가장 중요한 것이 오른쪽에 온다.
 pub fn modal_buttons(ui: &mut Ui, primary: PrimaryButton, cancel: &str) -> (bool, bool) {
+    modal_buttons_if(ui, true, primary, cancel)
+}
+
+/// `enabled`가 아니면 가장 중요한 단추를 누를 수 없다.
+pub fn modal_buttons_if(
+    ui: &mut Ui,
+    enabled: bool,
+    primary: PrimaryButton,
+    cancel: &str,
+) -> (bool, bool) {
     ui.add_space(10.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let confirmed = ui.add(primary).clicked();
+    // 높이를 정하지 않으면 전에 띄운 더 긴 창의 높이만큼 자리를 차지한다.
+    let size = vec2(ui.available_width(), 34.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let confirmed = ui.add_enabled(enabled, primary).clicked();
         let cancelled = ui.add(egui::Button::new(cancel)).clicked();
         (confirmed, cancelled)
     })

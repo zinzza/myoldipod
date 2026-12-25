@@ -13,7 +13,7 @@ use eframe::egui::{self, DroppedFile, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ipod_core::{
-    BackupStore, Cover, Device, Language, Mp3, Playlist, SongEntry, SongToAdd, add_songs,
+    AudioFile, BackupStore, Cover, Device, Language, Playlist, SongEntry, SongToAdd, add_songs,
     list_songs, testing,
 };
 use tempfile::TempDir;
@@ -308,6 +308,25 @@ fn drops_edits_and_adds_songs() {
 }
 
 #[test]
+fn adds_and_plays_m4a_files() {
+    let fixture = Fixture::new();
+    let path = fixture.temp.path().join("tone.m4a");
+    testing::write_m4a(&path, "Tone", "가수", "앨범");
+    let mut app = fixture.app();
+    wait_for(&mut app, "남은 공간");
+    drop_files(&mut app, &[&path]);
+    wait_for(&mut app, "아이팟에 1곡 넣기");
+    click(&mut app, "아이팟에 1곡 넣기");
+    wait_for(&mut app, "아이팟 곡 목록 (1)");
+    assert!(fixture.songs()[0].location.ends_with(".m4a"));
+    click(&mut app, "아이팟 곡 목록 (1)");
+    click(&mut app, "재생 Tone");
+    wait_for(&mut app, "일시 정지 Tone");
+    let heard = fixture.speaker.heard().songs.clone();
+    assert_eq!(heard, [fs::read(&path).unwrap()]);
+}
+
+#[test]
 fn skips_songs_already_on_the_ipod() {
     let fixture = Fixture::new();
     let old = fixture.mp3("old.mp3", "Old", "Artist", "Album");
@@ -555,17 +574,20 @@ fn backs_up_and_restores() {
 
 /// 곡들이 이미 들어 있는 아이팟으로 곡 목록 화면을 연다. 사진은 없다.
 fn library_app(fixture: &Fixture, songs: &[(&str, &str, &str)]) -> Harness<'static, App> {
-    let mp3s: Vec<Mp3> = songs
+    let mp3s: Vec<AudioFile> = songs
         .iter()
         .enumerate()
         .map(|(i, (title, artist, album))| {
             let path = fixture.mp3(&format!("ipod/{i}.mp3"), title, artist, album);
-            Mp3::read(&path).unwrap()
+            AudioFile::read(&path).unwrap()
         })
         .collect();
     let songs: Vec<_> = mp3s
         .iter()
-        .map(|mp3| SongToAdd { mp3, cover: None })
+        .map(|mp3| SongToAdd {
+            audio: mp3,
+            cover: None,
+        })
         .collect();
     let backup = fixture.temp.path().join("setup");
     add_songs(&fixture.device, &songs, &backup, |_| {}).unwrap();
@@ -644,9 +666,9 @@ fn finds_covers_inside_music_files() {
     let plain = fixture.mp3("plain.mp3", "Plain", "가수", "앨범");
     let with_cover = fixture.temp.path().join("cover.mp3");
     testing::write_mp3_with_cover(&with_cover, "Covered", &image([9, 200, 9]));
-    let mp3s = [plain, with_cover].map(|path| Mp3::read(&path).unwrap());
+    let mp3s = [plain, with_cover].map(|path| AudioFile::read(&path).unwrap());
     let songs = [0, 1].map(|i| SongToAdd {
-        mp3: &mp3s[i],
+        audio: &mp3s[i],
         cover: None,
     });
     let backup = fixture.temp.path().join("setup");
@@ -654,7 +676,7 @@ fn finds_covers_inside_music_files() {
     let mut app = fixture.app();
     wait_for(&mut app, "아이팟 곡 목록 (2)");
     click(&mut app, "아이팟 곡 목록 (2)");
-    click(&mut app, "MP3 안의 사진 찾기");
+    click(&mut app, "파일 안의 사진 찾기");
     wait_for(&mut app, "1곡의 사진을 찾았습니다");
     assert!(app.query_by_label("Covered 새 사진").is_some());
     click(&mut app, "1곡의 사진을 아이팟에 쓰기");
@@ -784,6 +806,128 @@ fn makes_and_edits_a_playlist() {
 }
 
 /// 진짜 마우스처럼 가리키고 누른다.
+#[test]
+fn edits_song_info() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let retype = |app: &mut Harness<App>, label: &str, text: &str| {
+        // 표의 머리글에도 같은 글이 있다.
+        let field = egui::accesskit::Role::TextInput;
+        app.get_by_role_and_label(field, label).focus();
+        app.step();
+        app.key_combination_modifiers(egui::Modifiers::COMMAND, &[egui::Key::A]);
+        app.step();
+        app.get_by_role_and_label(field, label).type_text(text);
+        app.run_steps(3);
+    };
+    let is_disabled = |app: &Harness<App>, label: &str| {
+        let node = app.get_by_label(label);
+        node.accesskit_node().is_disabled()
+    };
+
+    // 한 곡은 제목까지 고친다.
+    click(&mut app, "A");
+    click(&mut app, "정보 고치기…");
+    assert!(app.query_by_label("곡 정보 고치기").is_some());
+    assert!(is_disabled(&app, "아이팟에 저장"), "바꾼 것이 없다");
+    retype(&mut app, "제목", " ");
+    assert!(is_disabled(&app, "아이팟에 저장"), "제목이 비었다");
+    retype(&mut app, "제목", "Z 고친 제목");
+    screenshot(&mut app, "27-정보-고치기");
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    wait_for(&mut app, "1곡의 정보를 고쳤습니다");
+    wait(&mut app, "새 목록", |app| {
+        app.query_by_label("Z 고친 제목").is_some()
+    });
+    assert!(
+        fixture
+            .temp
+            .path()
+            .join("backups")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .path()
+                .to_string_lossy()
+                .ends_with("_before-editing"))
+    );
+
+    // 여러 곡은 고친 칸만 바꾼다.
+    app.get_by_label("C")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    app.run_steps(3);
+    click(&mut app, "정보 고치기…");
+    assert!(app.query_by_label("2곡의 정보 고치기").is_some());
+    assert!(app.query_by_label("앨범 아티스트").is_some());
+    retype(&mut app, "앨범", "모음");
+    screenshot(&mut app, "28-여러-곡-고치기");
+    click(&mut app, "아이팟에 저장");
+    wait_for(&mut app, "2곡의 정보를 고쳤습니다");
+    let songs = fixture.songs();
+    let info = |title: &str| {
+        let song = songs.iter().find(|song| song.title == title).unwrap();
+        (song.artist.clone().unwrap(), song.album.clone().unwrap())
+    };
+    assert_eq!(info("Z 고친 제목"), ("가수".into(), "모음".into()));
+    assert_eq!(info("C"), ("다른 가수".into(), "모음".into()));
+    assert_eq!(info("B"), ("가수".into(), "앨범".into()));
+
+    // 취소하면 그대로다.
+    wait_enabled(&mut app, "정보 고치기…");
+    click(&mut app, "정보 고치기…");
+    retype(&mut app, "앨범", "취소할 이름");
+    click(&mut app, "취소");
+    assert!(app.state().tag_editor.is_none());
+    assert_eq!(fixture.songs(), songs);
+}
+
+#[test]
+fn copies_songs_to_the_pc() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    let folder = fixture.temp.path().join("exported");
+    fs::create_dir(&folder).unwrap();
+    let before = fixture.songs();
+    let ids: Vec<i64> = before[..2].iter().map(|song| song.id).collect();
+    app.state_mut().export_songs(&ids, folder.clone());
+    wait_for(&mut app, "2곡을 저장했습니다");
+    screenshot(&mut app, "29-PC에-저장");
+    let source = fixture.device.music_dir().join(&before[0].location);
+    let saved = fs::read(folder.join("가수 - A.mp3")).unwrap();
+    assert_eq!(saved, fs::read(source).unwrap());
+
+    let ids: Vec<i64> = before.iter().map(|song| song.id).collect();
+    app.state_mut().export_songs(&ids, folder.clone());
+    wait_for(&mut app, "이미 있는 2곡은 그대로");
+    assert_eq!(folder.read_dir().unwrap().count(), 4);
+    assert_eq!(fixture.songs(), before);
+}
+
+#[test]
+fn levels_volumes() {
+    let fixture = Fixture::new();
+    let mut app = library_app(&fixture, &SONGS);
+    assert!(
+        app.query_by_label("음량 맞추기").is_none(),
+        "넣을 때 이미 맞췄다"
+    );
+    drop(app);
+    testing::forget_volumes(&fixture.device);
+    app = fixture.app();
+    wait_for(&mut app, "아이팟 곡 목록 (4)");
+    click(&mut app, "아이팟 곡 목록 (4)");
+    screenshot(&mut app, "30-음량-맞추기");
+    click(&mut app, "음량 맞추기");
+    wait_for(&mut app, "4곡의 음량을 맞췄습니다");
+    screenshot(&mut app, "31-음량을-맞춘-뒤");
+    assert!(fixture.songs().iter().all(|song| song.has_volume));
+    wait(&mut app, "새 목록", |app| {
+        app.query_by_label("음량 맞추기").is_none()
+    });
+}
+
 fn press(app: &mut Harness<App>, place: egui::Pos2) {
     app.hover_at(place);
     app.drag_at(place);
@@ -1221,6 +1365,28 @@ fn english_tour() {
     wait_for(&mut app, "Playlists saved");
     check(&mut app, "playlist saved");
     click(&mut app, "Songs on iPod (3)");
+    let folder = fixture.temp.path().join("exported");
+    fs::create_dir(&folder).unwrap();
+    let ids: Vec<i64> = fixture.songs().iter().map(|song| song.id).collect();
+    for text in ["Copied 3 songs", "3 already there"] {
+        app.state_mut().export_songs(&ids, folder.clone());
+        wait_for(&mut app, text);
+        check(&mut app, "copied to the PC");
+    }
+    click(&mut app, "Edit info…");
+    check(&mut app, "edit info");
+    app.get_by_label("Title").type_text(" more");
+    app.run_steps(3);
+    click(&mut app, "Save to iPod");
+    wait_for(&mut app, "Updated 1 song.");
+    check(&mut app, "edited info");
+    app.get_by_label("Two")
+        .click_modifiers(egui::Modifiers::COMMAND);
+    app.run_steps(3);
+    click(&mut app, "Edit info…");
+    check(&mut app, "edit info of several songs");
+    click(&mut app, "Cancel");
+    click(&mut app, "Two");
     click(&mut app, "Delete…");
     check(&mut app, "delete");
     click(&mut app, "Delete");
@@ -1253,6 +1419,18 @@ fn english_tour() {
     click(&mut app, "Delete");
     wait_for(&mut app, "Deleted");
     wait_for(&mut app, "Songs on iPod (3)");
+    testing::forget_volumes(&fixture.device);
+    click(&mut app, "Back up now");
+    wait_for(&mut app, "Backed up to");
+    click(&mut app, "Songs on iPod (3)");
+    wait_for(&mut app, "Level volume");
+    check(&mut app, "volume to level");
+    click(&mut app, "Level volume");
+    wait_for(&mut app, "Leveled 3 songs.");
+    check(&mut app, "leveled");
+    click(&mut app, "Backups");
+    wait_for(&mut app, "Restore Before leveling volume");
+    check(&mut app, "all backup reasons");
     click(&mut app, "Eject iPod");
     wait_for(&mut app, "You can unplug the iPod now.");
     check(&mut app, "ejected");
@@ -1403,7 +1581,7 @@ fn sorts_dropped_files() {
     }
     let paths = ["b", "a.mp3", "x.jpeg", "y.flac"].map(|name| root.join(name));
     let expected = Dropped {
-        mp3s: vec![
+        songs: vec![
             root.join("a.mp3"),
             root.join("b").join("1.mp3"),
             root.join("b").join("deep").join("2.MP3"),

@@ -1,22 +1,74 @@
-//! MP3 파일의 태그, 재생 정보, 내장 사진을 읽는다.
+//! 음악 파일(MP3, M4A)의 태그, 재생 정보, 내장 사진을 읽는다.
 
+use std::fmt;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::file::{AudioFile as _, FileType, TaggedFile, TaggedFileExt};
+use lofty::mp4::{AudioObjectType, Mp4Codec, Mp4File};
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 
-use crate::{Error, FileContext};
+use crate::loudness::Loudness;
+use crate::{Error, FileContext, tr};
 
-/// 기기에 넣을 MP3 파일 하나.
+/// 기기에 넣을 수 있는 음악 파일의 형식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Mp3,
+    /// M4A에 담긴 AAC.
+    Aac,
+}
+
+impl Format {
+    pub fn file_extension(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Aac => "m4a",
+        }
+    }
+}
+
+/// 기기에 넣을 수 없는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplayable {
+    /// MP3나 M4A가 아니거나 망가졌다.
+    NotAudio,
+    /// 다른 사람이 재생하지 못하게 잠근 곡(DRM).
+    Protected,
+    /// M4A 안에 AAC가 아닌 소리가 들어 있거나, 기기가 재생하지 못하는 AAC다.
+    Codec,
+}
+
+impl fmt::Display for Unplayable {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotAudio => tr!(
+                "can't be read as MP3 or M4A",
+                "MP3나 M4A로 읽을 수 없습니다"
+            ),
+            Self::Protected => tr!("is copy-protected", "복사 방지가 걸린 곡입니다"),
+            Self::Codec => tr!(
+                "uses an M4A format that isn't supported",
+                "지원하지 않는 형식의 M4A입니다"
+            ),
+        })
+    }
+}
+
+/// 기기에 넣을 음악 파일 하나.
 #[derive(Debug, Clone)]
-pub struct Mp3 {
+pub struct AudioFile {
     pub path: PathBuf,
     pub tags: Tags,
-    /// MP3에 들어 있는 앨범 사진(JPEG나 PNG).
+    /// 파일 안에 들어 있는 앨범 사진(JPEG나 PNG).
     pub embedded_cover: Option<Vec<u8>>,
+    /// 미리 잰 소리 크기. 없으면 기기에 넣을 때 잰다.
+    pub loudness: Option<Loudness>,
+    pub(crate) format: Format,
     pub(crate) duration_ms: u64,
     pub(crate) sample_rate: u32,
     pub(crate) bit_rate: u32,
@@ -37,34 +89,41 @@ pub struct Tags {
     pub disc_count: u32,
 }
 
-impl Mp3 {
+impl AudioFile {
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
     }
 
     pub fn read(path: &Path) -> Result<Self, Error> {
-        let unreadable = |source| Error::Mp3 {
+        let unplayable = |reason| Error::Unplayable {
             path: path.to_owned(),
-            source,
+            reason,
         };
-        let file = Probe::open(path)
-            .map_err(unreadable)?
+        let damaged = |_| unplayable(Unplayable::NotAudio);
+        let file = BufReader::new(File::open(path).at(path)?);
+        let probe = Probe::new(file)
             .options(ParseOptions::new())
             .guess_file_type()
             .at(path)?;
-        if file.file_type() != Some(FileType::Mpeg) {
-            return Err(Error::NotMp3(path.to_owned()));
-        }
-        let file = file.read().map_err(unreadable)?;
+        let (format, file) = match probe.file_type() {
+            Some(FileType::Mpeg) => (Format::Mp3, probe.read().map_err(damaged)?),
+            Some(FileType::Mp4) => {
+                let mut file = probe.into_inner();
+                let file = Mp4File::read_from(&mut file, ParseOptions::new()).map_err(damaged)?;
+                check_mp4(&file).map_err(unplayable)?;
+                (Format::Aac, TaggedFile::from(file))
+            }
+            _ => return Err(unplayable(Unplayable::NotAudio)),
+        };
 
         let properties = file.properties();
         let duration_ms = properties.duration().as_millis() as u64;
         let sample_rate = properties.sample_rate().unwrap_or(0);
         if duration_ms == 0 || sample_rate == 0 {
-            return Err(Error::NotMp3(path.to_owned()));
+            return Err(unplayable(Unplayable::NotAudio));
         }
 
-        // ID3v2를 먼저 보고, 없는 항목만 다른 태그에서 채운다.
+        // 형식의 기본 태그를 먼저 보고, 없는 항목만 다른 태그에서 채운다.
         let mut tags: Vec<&Tag> = file.primary_tag().into_iter().collect();
         tags.extend(
             file.tags()
@@ -105,11 +164,26 @@ impl Mp3 {
             path: path.to_owned(),
             tags: tag_values,
             embedded_cover,
+            loudness: None,
+            format,
             duration_ms,
             sample_rate,
             bit_rate: properties.audio_bitrate().unwrap_or(0),
         })
     }
+}
+
+/// 나노 6세대는 48kHz 스테레오까지 재생한다.
+fn check_mp4(file: &Mp4File) -> Result<(), Unplayable> {
+    let properties = file.properties();
+    if properties.is_drm_protected() {
+        return Err(Unplayable::Protected);
+    }
+    let is_playable = properties.codec() == Some(Mp4Codec::AAC)
+        && properties.audio_object_type() == Some(AudioObjectType::AacLowComplexity)
+        && properties.sample_rate().is_some_and(|rate| rate <= 48_000)
+        && properties.channels().is_some_and(|count| count <= 2);
+    is_playable.then_some(()).ok_or(Unplayable::Codec)
 }
 
 /// 한글이나, 한글 글꼴로 적던 `…`·`～` 같은 기호. 한자는 우연히 맞아떨어진 유럽 문자일 수 있어 뺀다.

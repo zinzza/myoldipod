@@ -37,7 +37,9 @@ fn reason(backup: &BackupInfo) -> &'static str {
         BackupReason::Adding => tr!("Before adding songs", "곡 넣기 전"),
         BackupReason::Covers => tr!("Before adding covers", "사진 넣기 전"),
         BackupReason::Deleting => tr!("Before deleting songs", "곡 지우기 전"),
+        BackupReason::Editing => tr!("Before editing song info", "곡 정보 고치기 전"),
         BackupReason::Playlists => tr!("Before saving playlists", "재생목록 저장 전"),
+        BackupReason::Volume => tr!("Before leveling volume", "음량 맞추기 전"),
         BackupReason::Restoring => tr!("Before restoring", "복원하기 전"),
     }
 }

@@ -8,7 +8,7 @@
 
 | 경로 | 내용 |
 | --- | --- |
-| `Music/` | MP3 파일 |
+| `Music/` | 음악 파일(MP3, M4A) |
 | `iTunes/iTunes Library.itlp/Library.itdb` | 곡·앨범·아티스트 정보(SQLite) |
 | `iTunes/iTunes Library.itlp/Locations.itdb` | 곡과 파일 경로의 연결(SQLite) |
 | `iTunes/iTunes Library.itlp/Locations.itdb.cbk` | `Locations.itdb`의 서명 |
@@ -41,7 +41,7 @@
 
 ## 곡 추가
 
-곡 하나를 넣을 때 바뀌는 표다. 모두 실제 기기의 값에서 확인한 규칙이다.
+곡 하나를 넣을 때 바뀌는 표다. "추정"이라고 적은 것 말고는 실제 기기의 값에서 확인한 규칙이다.
 
 | 표 | 규칙 |
 | --- | --- |
@@ -50,13 +50,29 @@
 | `artist` | 앨범 아티스트. 태그가 없으면 곡의 아티스트 |
 | `album` | 이름과 앨범 아티스트가 모두 같아야 같은 앨범 |
 | `genre_map`, `composer` | 이름마다 하나 |
-| `avformat_info` | MPEG-1은 301, MPEG-2는 302 |
+| `avformat_info` | 형식은 MPEG-1 301, MPEG-2 302, AAC 502(추정). 소리 크기는 아래 "음량" |
+| `location_kind_map` | 파일 종류의 이름. 없으면 새로 적는다 |
 | `item_to_container` | `db_info.primary_container_pid` 목록의 맨 끝 |
 | `track_size_calc` | 음악 파일 크기의 합 |
 | `Locations.location` | 파일 위치. 확장자와 종류는 네 글자 코드 |
 | `Dynamic.item_stats` | 재생 횟수 |
 
 정렬 번호(`*_order`)는 이름마다 100씩 띄어 적고(`genre_map`만 1씩), 같은 이름은 같은 번호를 쓴다. "알 수 없음"은 기준 표에서 4294967295, `item`에서는 마지막 이름의 다음 번호다. 이름의 순서는 `crates/ipod-core/src/sort.rs`에 적었다.
+
+- **추정** — 실제 기기에는 AAC 곡이 없어 값을 보지 못했다. `audio_format` 502와 확장자 코드 `M4A `는 libgpod가 적는 값이고, 종류의 이름 "AAC audio file"은 MP3의 이름("MPEG 오디오 파일")을 본떠 정했다.
+
+## 곡 정보 고치기
+
+- 이름이 바뀐 곡을 새 아티스트·앨범으로 옮기고, 곡이 없어진 이름을 지운 뒤 정렬 번호를 다시 적는다. 실제 기기 데이터의 사본에서 고쳤다가 되돌리면 순서까지 처음과 같다.
+- 이름은 대소문자를 구분하지 않고 찾으므로, 대소문자만 고칠 때는 기준 표의 표기도 바꾼다. 음악 파일의 태그는 그대로다.
+
+## 음량
+
+`avformat_info.volume_normalization_energy`는 음량 자동 조절(Sound Check)이 쓰는 값으로 보인다. 0은 재지 않은 곡이다.
+
+- **확인** — iTunes가 넣은 227곡은 모두 0이었다.
+- **추정** — 값은 `1000 × 10^(-키울 dB / 10)`이다. 10dB 줄일 곡은 10000, 10dB 키울 곡은 100이다. libgpod가 이 열에 Sound Check 값을 적고, 그 값의 식은 Sound Check를 다루는 여러 프로그램이 같다.
+- 앱은 EBU R128로 잰 크기를 -18 LUFS에 맞춘다. 키울 때는 가장 큰 소리가 한계를 넘지 않는 만큼만, 많아도 12dB까지 키운다. 잰 크기는 실제 음악 13곡에서 ffmpeg의 값과 0.05 LU 안에서 같았다.
 
 ## 사진 바꾸기
 
@@ -78,6 +94,7 @@
 
 - [dstaley/hashab](https://github.com/dstaley/hashab) — HashAB의 C 구현(The Unlicense)
 - [reupen/ipod_manager](https://github.com/reupen/ipod_manager), [dstaley/clickwheel](https://github.com/dstaley/clickwheel) — 재생목록의 `container_ui` 값
+- [Sound Check 값의 식](https://community.mp3tag.de/t/7853/17)
 - [libgpod](https://github.com/fadingred/libgpod)(LGPL), [iOpenPod](https://github.com/TheRealSavi/iOpenPod)(GPL-3.0) — DB 열의 뜻
 - [buldiei/ipodsync](https://github.com/buldiei/ipodsync) — 나노 6·7세대용 Python 도구(MIT). 7세대에서만 확인됐고 앨범 사진 형식이 다르다
 

@@ -9,11 +9,12 @@ use eframe::egui::{
 };
 use ipod_core::{Listing, SongEntry, Thumbnail, plural, tr, trf};
 
-use crate::app::{App, Connection, CoverTarget, FileDialog};
+use crate::app::{self, App, Connection, CoverTarget, FileDialog};
 use crate::covers::search_name;
 use crate::keys;
 use crate::playback::{self, Playback, Track, TrackId};
 use crate::selection::{Selection, SortBy};
+use crate::tag_view::TagEditor;
 use crate::theme::{self, icon};
 
 const HEADER_HEIGHT: f32 = 28.0;
@@ -44,8 +45,11 @@ enum Action {
     PickCover,
     /// `None`이면 새 재생목록을 만든다.
     AddToPlaylist(Option<u64>),
+    Edit,
+    Export,
     Remove,
     ReadEmbeddedCovers,
+    LevelVolumes,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -275,15 +279,31 @@ fn actions(
             let new = tr!("To a new playlist", "새 재생목록에 넣기");
             press(ui.button(new).clicked(), Action::AddToPlaylist(None));
         });
+        let edit = theme::button_if(ui, any, icon::EDIT, tr!("Edit info…", "정보 고치기…"));
+        press(edit.clicked(), Action::Edit);
+        let export = theme::button_if(ui, any, icon::EXPORT, tr!("Copy to PC…", "PC에 저장…"))
+            .on_hover_text(tr!(
+                "Copies the music files to a folder on this PC",
+                "고른 곡의 음악 파일을 PC의 폴더에 저장합니다"
+            ));
+        press(export.clicked(), Action::Export);
         let delete = theme::button_if(ui, any, icon::DELETE, tr!("Delete…", "삭제…"));
         press(delete.clicked(), Action::Remove);
         if listing.songs.iter().any(|song| !song.has_artwork) {
-            let text = tr!("Covers inside MP3s", "MP3 안의 사진 찾기");
+            let text = tr!("Covers inside files", "파일 안의 사진 찾기");
             let find = theme::button(ui, icon::MUSIC, text).on_hover_text(tr!(
                 "Reads the music files of songs without a cover from the iPod and looks for a picture inside",
                 "사진이 없는 곡의 음악 파일을 아이팟에서 읽어, 안에 들어 있는 사진을 찾습니다"
             ));
             press(find.clicked(), Action::ReadEmbeddedCovers);
+        }
+        if listing.songs.iter().any(app::needs_volume) {
+            let level = theme::button(ui, icon::LEVEL, tr!("Level volume", "음량 맞추기"))
+                .on_hover_text(tr!(
+                    "Measures how loud each song is, so that the iPod's Sound Check can play them all at a similar volume. The music files stay as they are",
+                    "곡마다 소리 크기를 재어, 아이팟의 ‘음량 자동 조절’이 모든 곡을 비슷한 크기로 들려주게 합니다. 음악 파일은 그대로입니다"
+                ));
+            press(level.clicked(), Action::LevelVolumes);
         }
     });
     action
@@ -623,8 +643,15 @@ fn run(app: &mut App, action: Action) {
             let ordered: Vec<i64> = ordered.filter(|&id| app.selection.contains(id)).collect();
             app.add_to_playlist(key, &ordered);
         }
+        Action::Edit => {
+            let is_selected = |song: &&SongEntry| app.selection.contains(song.id);
+            let selected: Vec<&SongEntry> = songs.iter().filter(is_selected).collect();
+            app.tag_editor = TagEditor::new(&selected);
+        }
+        Action::Export => app.open_dialog(FileDialog::Export(selected)),
         Action::Remove => app.confirm_remove = true,
         Action::ReadEmbeddedCovers => app.read_embedded_covers(),
+        Action::LevelVolumes => app.level_volumes(),
     }
 }
 

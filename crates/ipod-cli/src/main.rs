@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ipod_core::{
-    Backup, BackupReason, BackupStore, Cover, Device, Language, Mp3, SongToAdd, add_songs,
+    AudioFile, Backup, BackupReason, BackupStore, Cover, Device, Language, SongToAdd, add_songs,
     list_songs, plural, tr, trf,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -19,9 +19,9 @@ Usage: myoldipod-cli <command>
 Commands:
   verify              Check the iPod's database signature (read-only)
   list                Show the songs on the iPod (read-only)
-  add <MP3> [--cover <picture>]
-                      Add an MP3 and its cover. Backs up first
-                      Without a picture, the one inside the MP3 is used
+  add <song> [--cover <picture>]
+                      Add an MP3 or M4A and its cover. Backs up first
+                      Without a picture, the one inside the file is used
   backup [folder]     Back up the database and covers to this PC (read-only)
                       Without a folder, backs up to MyOldIPod\\Backups in your user folder
   restore <backup folder>
@@ -33,9 +33,9 @@ const USAGE_KOREAN: &str = "\
 명령:
   verify              아이팟의 DB 서명을 확인한다(읽기 전용)
   list                아이팟에 들어 있는 곡을 보여 준다(읽기 전용)
-  add <MP3> [--cover <그림>]
-                      MP3 한 곡과 앨범 사진을 넣는다. 먼저 백업한다
-                      그림을 생략하면 MP3에 들어 있는 사진을 쓴다
+  add <음악 파일> [--cover <그림>]
+                      MP3나 M4A 한 곡과 앨범 사진을 넣는다. 먼저 백업한다
+                      그림을 생략하면 파일에 들어 있는 사진을 쓴다
   backup [폴더]       DB와 앨범 사진을 PC에 백업한다(읽기 전용)
                       폴더를 생략하면 사용자 폴더의 MyOldIPod\\Backups 아래에 만든다
   restore <백업 폴더> 백업한 상태로 아이팟을 되돌린다";
@@ -213,7 +213,7 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 fn add(path: &Path, cover: Option<&Path>) -> Result<()> {
-    let mp3 = Mp3::read(path)?;
+    let mp3 = AudioFile::read(path)?;
     let cover = match (cover, &mp3.embedded_cover) {
         (Some(path), _) => {
             let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -240,7 +240,7 @@ fn add(path: &Path, cover: Option<&Path>) -> Result<()> {
 
     let backup_dir = default_backup_dir(BackupReason::Adding)?;
     let song = SongToAdd {
-        mp3: &mp3,
+        audio: &mp3,
         cover: cover.as_ref(),
     };
     for added in add_songs(&device, &[song], &backup_dir, |_| {})? {

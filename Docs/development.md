@@ -7,12 +7,12 @@
 | 명령 | 하는 일 | 아이팟에 쓰기 |
 | --- | --- | --- |
 | `cargo run -p ipod-cli -- list` | 들어 있는 곡 보기 | 안 함 |
-| `cargo run -p ipod-cli -- add <MP3> [--cover <그림>]` | MP3 한 곡과 앨범 사진 넣기 | 함 |
+| `cargo run -p ipod-cli -- add <음악 파일> [--cover <그림>]` | MP3나 M4A 한 곡과 앨범 사진 넣기 | 함 |
 | `cargo run -p ipod-cli -- verify` | DB 서명 확인 | 안 함 |
 | `cargo run -p ipod-cli -- backup` | DB와 앨범 사진을 `사용자 폴더\MyOldIPod\Backups`에 백업 | 안 함 |
 | `cargo run -p ipod-cli -- restore <백업 폴더>` | 백업 당시로 되돌리기 | 함 |
 
-`add`는 넣기 전에 자동으로 백업하고, 쓰다가 실패하면 되돌린다. `--cover`를 생략하면 MP3에 들어 있는 사진을 쓴다.
+`add`는 넣기 전에 자동으로 백업하고, 쓰다가 실패하면 되돌린다. `--cover`를 생략하면 파일에 들어 있는 사진을 쓴다.
 
 백업에 음악 파일은 앱에서 지운 곡의 것만 들어간다. 다른 방법으로 지운 음악 파일은 복원해도 돌아오지 않는다. 복원은 시작하기 전에 지금 상태를 먼저 백업한다.
 
@@ -45,9 +45,13 @@ $env:MYOLDIPOD_BACKUP = "<백업 폴더>"; $env:MYOLDIPOD_MUSIC = "<음악 폴�
 | 크레이트 | 역할 |
 | --- | --- |
 | `crates/hashab` | DB 서명 계산 |
-| `crates/ipod-core` | 기기 찾기, 곡 추가·삭제·목록, 앨범 사진, 재생목록, 서명 확인, 백업과 복원 |
+| `crates/ipod-core` | 기기 찾기, 곡 추가·삭제·목록, 곡 정보 고치기, 앨범 사진, 재생목록, 음량 맞추기, PC로 꺼내기, 서명 확인, 백업과 복원 |
 | `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
 | `crates/ipod-app` | 화면 앱 `MyOldIPod.exe`: 끌어다 놓기, 곡 목록, 곡 듣기, 표지 검색, 재생목록, 백업과 복원 |
+
+화면 앱의 설정(음량)은 `사용자 폴더\MyOldIPod\settings.json`에 있다.
+
+테스트에 쓰는 `tone.m4a`와 `lossless.m4a`는 ffmpeg로 만든 소리다. 다른 사람의 음악을 넣지 않는다.
 
 작업 규칙은 [Rules](Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
 
