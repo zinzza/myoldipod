@@ -1,6 +1,6 @@
 # 배포 절차
 
-배포는 사용자가 요청할 때만 한다. 결과물은 [GitHub Releases](https://github.com/zinzza/myoldipod/releases)에 올리는 `MyOldIpod.exe`, `THIRD-PARTY-LICENSES.txt`, `SHA256SUMS.txt`다.
+배포는 사용자가 요청할 때만 한다. 결과물은 [GitHub Releases](https://github.com/zinzza/myoldipod/releases)에 올리는 `MyOldIPod.exe`, `THIRD-PARTY-LICENSES.txt`, `SHA256SUMS.txt`다.
 
 ## 준비
 

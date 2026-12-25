@@ -1,9 +1,13 @@
 //! 기기에 들어 있는 곡을 나열한다. 기기에는 쓰지 않는다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
+use rusqlite::Connection;
+
+use crate::artwork::{self, Thumbnail};
 use crate::library::{self, Staged};
 use crate::playlist::{self, Playlist};
 use crate::{Device, Error, FileContext};
@@ -30,6 +34,12 @@ pub struct SongEntry {
 pub struct Listing {
     /// 기기가 보여 주는 제목 순서.
     pub songs: Vec<SongEntry>,
+    /// 기기가 보여 주는 아티스트 순서로 놓은 곡 번호. 앨범 안에서는 트랙 순서다.
+    pub by_artist: Vec<i64>,
+    /// 기기가 보여 주는 앨범 순서로 놓은 곡 번호. 앨범 안에서는 트랙 순서다.
+    pub by_album: Vec<i64>,
+    /// 사진이 있는 곡의 작은 앨범 사진. 열쇠는 곡 번호다.
+    pub thumbnails: HashMap<i64, Arc<Thumbnail>>,
     /// 기기가 보여 주는 재생목록. 이름 순서다.
     pub playlists: Vec<Playlist>,
     /// 음악 폴더에 있지만 DB에 없어서 기기에 보이지 않는 파일.
@@ -82,11 +92,43 @@ pub fn list_songs(device: &Device) -> Result<Listing, Error> {
         .into_iter()
         .filter(|file| !listed.contains(&file.to_lowercase()))
         .collect();
+    // 이름이 같은 다른 앨범은 아티스트 순서로 놓고 곡이 섞이지 않게 한다.
+    let in_order = |first: &str| -> Result<Vec<i64>, Error> {
+        let mut statement = db.prepare(&format!(
+            "SELECT pid FROM item ORDER BY {first}, album_order,
+                 MIN(artist_order) OVER (PARTITION BY album_pid), album_pid,
+                 disc_number, track_number, title_order, physical_order"
+        ))?;
+        let songs = statement.query_map([], |row| row.get(0))?;
+        Ok(songs.collect::<Result<_, _>>()?)
+    };
     Ok(Listing {
         songs,
+        by_artist: in_order("artist_order")?,
+        by_album: in_order("album_order")?,
+        // 사진을 읽지 못해도 곡 목록은 보여 준다.
+        thumbnails: thumbnails(device, &db).unwrap_or_default(),
         playlists: playlist::read(&db)?,
         unlisted_files,
     })
+}
+
+fn thumbnails(device: &Device, db: &Connection) -> Result<HashMap<i64, Arc<Thumbnail>>, Error> {
+    let read = |name: &str| {
+        let path = device.artwork_dir().join(name);
+        fs::read(&path).at(&path)
+    };
+    let images = artwork::thumbnails(&read("ArtworkDB")?, read)?;
+    let mut statement = db.prepare(
+        "SELECT pid, artwork_cache_id FROM item WHERE artwork_status = 1 AND artwork_cache_id > 0",
+    )?;
+    let songs = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(i64, u32)>, _>>()?;
+    let songs = songs.into_iter();
+    Ok(songs
+        .filter_map(|(song, image)| Some((song, images.get(&image)?.clone())))
+        .collect())
 }
 
 /// `Music/F00/ABCD.mp3`처럼 한 단계 아래에 있는 파일들을 `F00/ABCD.mp3` 꼴로 나열한다.

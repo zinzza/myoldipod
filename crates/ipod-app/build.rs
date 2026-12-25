@@ -9,8 +9,8 @@ fn main() {
     resource
         .set_icon("../../assets/icon.ico")
         .set_language(0x0412)
-        .set("ProductName", "MyOldIpod")
-        .set("FileDescription", "MyOldIpod")
-        .set("OriginalFilename", "MyOldIpod.exe");
+        .set("ProductName", "MyOldIPod")
+        .set("FileDescription", "MyOldIPod")
+        .set("OriginalFilename", "MyOldIPod.exe");
     resource.compile().expect("리소스를 만들지 못했습니다");
 }

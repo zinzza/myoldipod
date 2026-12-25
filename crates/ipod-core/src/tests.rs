@@ -533,6 +533,14 @@ fn fills_and_replaces_covers() {
     assert!(before.keys().eq(after.keys()));
     assert_eq!(before[&fixture.song("B").id], after[&fixture.song("B").id]);
 
+    // 목록에는 지금 사진이 보인다.
+    let listing = list_songs(&fixture.device).unwrap();
+    let colors = ["A", "B", "C"].map(|title| {
+        let song = listing.songs.iter().find(|song| song.title == title);
+        listing.thumbnails[&song.unwrap().id].rgb[..3].to_vec()
+    });
+    assert_eq!(colors, [[0, 0, 255], [255, 0, 0], [0, 0, 255]]);
+
     let missing = [(1, &red)];
     let error = set_covers(&fixture.device, &missing, &fixture.new_backup_dir()).unwrap_err();
     assert!(matches!(error, Error::SongNotFound), "{error}");
@@ -546,6 +554,37 @@ fn fills_and_replaces_covers() {
     fixture.add(&mp3, None).unwrap();
     let found = embedded_cover(&fixture.device, &fixture.song("D").location);
     assert_eq!(found, Some(red));
+}
+
+#[test]
+fn lists_songs_by_artist_and_album() {
+    let fixture = Fixture::new();
+    let songs = [
+        ("A", "Beta", "Two", 2),
+        ("B", "Beta", "Two", 1),
+        ("C", "Beta", "One", 1),
+        ("D", "alpha", "Zoo", 1),
+        ("E", "alpha", "", 1),
+    ];
+    for (title, artist, album, track) in songs {
+        let mp3 = fixture.mp3(&format!("{title}.mp3"), |tag| {
+            tag.set_title(title.to_owned());
+            tag.set_artist(artist.to_owned());
+            if !album.is_empty() {
+                tag.set_album(album.to_owned());
+            }
+            tag.set_track(track);
+        });
+        fixture.add(&mp3, None).unwrap();
+    }
+    let listing = list_songs(&fixture.device).unwrap();
+    let titles = |ids: &[i64]| -> String {
+        let song = |id: &i64| listing.songs.iter().find(|song| song.id == *id).unwrap();
+        ids.iter().map(|id| &song(id).title[..]).collect()
+    };
+    assert_eq!(titles(&listing.by_artist), "DECBA");
+    assert_eq!(titles(&listing.by_album), "CBADE", "앨범이 없는 곡은 맨 뒤");
+    assert!(listing.thumbnails.is_empty());
 }
 
 #[test]

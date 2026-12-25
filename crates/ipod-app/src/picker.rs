@@ -17,6 +17,8 @@ pub struct CoverPicker {
     pub album: String,
     /// 검색할 때마다 늘어난다. 지난 검색의 결과가 늦게 와도 섞이지 않게 한다.
     pub generation: u64,
+    /// 고른 그림을 읽지 못한 까닭.
+    pub warning: Option<String>,
     state: State,
     candidates: Vec<Candidate>,
     selected: Option<usize>,
@@ -24,6 +26,7 @@ pub struct CoverPicker {
 
 enum State {
     Idle,
+    /// 찾은 것이 있으면 먼저 보여 주면서 계속 찾는다.
     Searching,
     Done,
     Failed(String),
@@ -51,6 +54,10 @@ pub enum Action {
     LoadLarge(usize),
     Use(Art),
     PickFile,
+    /// 브라우저에서 구글 이미지 검색을 연다.
+    OpenGoogle,
+    /// 복사한 그림을 쓴다.
+    Paste,
     Close,
 }
 
@@ -61,6 +68,7 @@ impl CoverPicker {
             artist,
             album,
             generation: 0,
+            warning: None,
             state: State::Idle,
             candidates: Vec::new(),
             selected: None,
@@ -75,25 +83,28 @@ impl CoverPicker {
     pub fn start(&mut self) -> u64 {
         self.generation += 1;
         self.state = State::Searching;
+        self.warning = None;
         self.candidates.clear();
         self.selected = None;
         self.generation
     }
 
+    /// 찾은 음반을 뒤에 붙인다. 먼저 나온 음반의 자리는 바뀌지 않는다.
     pub fn found(&mut self, albums: Vec<Album>) {
-        self.state = State::Done;
-        self.candidates = albums
-            .into_iter()
-            .map(|album| Candidate {
+        self.candidates
+            .extend(albums.into_iter().map(|album| Candidate {
                 album,
                 small: Image::Loading,
                 large: Image::NotLoaded,
-            })
-            .collect();
+            }));
     }
 
-    pub fn failed(&mut self, message: String) {
-        self.state = State::Failed(message);
+    /// 모든 서버의 답을 받았다.
+    pub fn finish(&mut self, result: Result<(), String>) {
+        self.state = match result {
+            Ok(()) => State::Done,
+            Err(message) => State::Failed(message),
+        };
     }
 
     pub fn album(&self, index: usize) -> Option<&Album> {
@@ -132,9 +143,24 @@ impl CoverPicker {
             self.results(&mut child(list), height, &mut action);
             self.preview(&mut child(preview), height);
             ui.separator();
+            if let Some(warning) = &self.warning {
+                ui.colored_label(ui.visuals().error_fg_color, warning);
+            }
             ui.horizontal(|ui| {
-                if ui.button("그림 파일에서 고르기…").clicked() {
+                if ui.button("그림 파일…").clicked() {
                     action = Some(Action::PickFile);
+                }
+                let google = ui
+                    .add_enabled(self.can_search(), egui::Button::new("구글에서 찾기"))
+                    .on_hover_text(
+                        "브라우저에서 구글 이미지 검색을 엽니다. 마음에 드는 그림을 오른쪽 단추로 눌러 복사한 뒤 여기로 돌아와 ‘복사한 그림 붙여넣기’를 누르세요",
+                    );
+                if google.clicked() {
+                    action = Some(Action::OpenGoogle);
+                }
+                if ui.button("복사한 그림 붙여넣기").clicked() {
+                    self.warning = None;
+                    action = Some(Action::Paste);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let art = self.chosen_art();
@@ -170,6 +196,10 @@ impl CoverPicker {
             if enabled && (clicked || submitted) {
                 *action = Some(Action::Search);
             }
+            if searching && !self.candidates.is_empty() {
+                ui.spinner();
+                ui.label(RichText::new("더 찾는 중…").weak());
+            }
         });
     }
 
@@ -177,7 +207,7 @@ impl CoverPicker {
         let has_image = |candidate: &&Candidate| !matches!(candidate.small, Image::Missing);
         let message = match &self.state {
             State::Idle => Some("아티스트나 앨범 이름을 적고 검색하세요."),
-            State::Searching => {
+            State::Searching if self.candidates.is_empty() => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("검색하는 중…");
@@ -186,9 +216,9 @@ impl CoverPicker {
             }
             State::Failed(message) => Some(&message[..]),
             State::Done if self.candidates.iter().filter(has_image).count() == 0 => Some(
-                "표지를 찾지 못했습니다. 이름을 짧게 고쳐 다시 검색하거나, 그림 파일을 골라 주세요.",
+                "표지를 찾지 못했습니다. 이름을 짧게 고쳐 다시 검색하거나, 아래의 ‘구글에서 찾기’를 써 보세요.",
             ),
-            State::Done => None,
+            State::Searching | State::Done => None,
         };
         if let Some(message) = message {
             ui.label(message);

@@ -1,16 +1,17 @@
 [package]
 name = "ipod-app"
-description = "MyOldIpod 화면 앱"
+description = "MyOldIPod 화면 앱"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "MyOldIpod"
+name = "MyOldIPod"
 path = "src/main.rs"
 
 [dependencies]
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 eframe = "0.38.1"
 egui_extras = "0.38.1"
 ipod-core.workspace = true

@@ -1,8 +1,8 @@
 //! 오래 걸리는 일을 화면과 따로 처리하고 결과를 메시지로 돌려준다.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -13,18 +13,18 @@ use ipod_core::{
 };
 
 use crate::app::CoverTarget;
-use crate::covers::{Album, CoverSearch, ImageSize};
+use crate::covers::{Album, CoverSearch, ImageSize, SearchError, Source};
 use crate::queue::{ReadSong, ReadySong, SongReader};
 
 const DEVICE_POLL: Duration = Duration::from_secs(2);
-/// 한꺼번에 내려받는 표지 수.
-const DOWNLOADS: usize = 4;
 
 /// 앱이 바깥 세상과 만나는 곳. 테스트에서는 가짜로 바꾼다.
 pub struct Services {
     pub find_devices: Box<dyn Fn() -> Result<Vec<Device>, Error> + Send>,
     pub backups: BackupStore,
     pub covers: CoverSearch,
+    /// 다른 프로그램에서 복사한 그림.
+    pub clipboard: Box<dyn Fn() -> Option<Cover> + Send + Sync>,
 }
 
 pub enum Message {
@@ -46,7 +46,10 @@ pub enum Message {
     /// 음악 파일 안에서 찾은 사진과 그 사진이 들어 있던 곡들.
     EmbeddedCovers(Vec<(Arc<Cover>, Vec<i64>)>),
     CoverFile(CoverTarget, Result<Arc<Cover>, String>),
-    AlbumsFound(u64, Result<Vec<Album>, String>),
+    /// 서버 하나의 답. 한 번 검색하면 여러 번 올 수 있다.
+    AlbumsFound(u64, Vec<Album>),
+    /// 모든 서버가 답했다. 하나라도 성공하면 `Ok`다.
+    SearchFinished(u64, Result<(), String>),
     CoverImage {
         generation: u64,
         index: usize,
@@ -98,6 +101,7 @@ pub struct Worker {
     inbox: Receiver<Message>,
     backups: BackupStore,
     covers: Arc<CoverSearch>,
+    clipboard: Arc<dyn Fn() -> Option<Cover> + Send + Sync>,
 }
 
 impl Worker {
@@ -114,6 +118,7 @@ impl Worker {
             inbox,
             backups: services.backups,
             covers: Arc::new(services.covers),
+            clipboard: services.clipboard.into(),
         }
     }
 
@@ -293,33 +298,44 @@ impl Worker {
         });
     }
 
-    /// 음반을 찾고 작은 표지들을 내려받는다.
+    pub fn paste_cover(&self, target: CoverTarget) {
+        let clipboard = self.clipboard.clone();
+        self.spawn(move |outbox| {
+            let cover = clipboard().map(Arc::new).ok_or_else(|| {
+                "복사한 그림이 없습니다. 브라우저에서 그림을 복사한 뒤 다시 눌러 주세요".to_owned()
+            });
+            outbox.send(Message::CoverFile(target, cover));
+        });
+    }
+
+    /// 여러 서버에서 한꺼번에 음반을 찾고, 먼저 답한 것부터 보내며 작은 표지들을 내려받는다.
     pub fn search_covers(&self, generation: u64, artist: String, album: String) {
         let covers = self.covers.clone();
         self.spawn(move |outbox| {
-            let albums = match covers.search(&artist, &album) {
-                Ok(albums) => albums,
-                Err(error) => {
-                    outbox.send(Message::AlbumsFound(generation, Err(error.to_string())));
-                    return;
-                }
-            };
-            outbox.send(Message::AlbumsFound(generation, Ok(albums.clone())));
+            let progress = Mutex::new(SearchProgress {
+                waiting: Source::ALL.len(),
+                ..Default::default()
+            });
             thread::scope(|scope| {
-                for start in 0..DOWNLOADS {
-                    let (covers, albums) = (&covers, &albums);
+                for source in Source::ALL {
+                    let (covers, artist, album) = (&covers, &artist, &album);
+                    let progress = &progress;
                     scope.spawn(move || {
-                        for (index, album) in
-                            albums.iter().enumerate().skip(start).step_by(DOWNLOADS)
-                        {
-                            let cover = download(covers, album, ImageSize::Small);
+                        let found = covers.search(source, artist, album);
+                        let (first, albums) = {
+                            // 화면이 받는 순서와 번호가 어긋나지 않게 보낼 때까지 잠근다.
+                            let mut progress =
+                                progress.lock().unwrap_or_else(PoisonError::into_inner);
+                            progress.report(outbox, generation, found)
+                        };
+                        download_all(covers, source, &albums, |index, cover| {
                             outbox.send(Message::CoverImage {
                                 generation,
-                                index,
+                                index: first + index,
                                 large: false,
                                 cover,
                             });
-                        }
+                        });
                     });
                 }
             });
@@ -338,6 +354,69 @@ impl Worker {
             });
         });
     }
+}
+
+/// 여러 서버의 답을 모으는 중간 상태.
+#[derive(Default)]
+struct SearchProgress {
+    waiting: usize,
+    /// 지금까지 화면에 보낸 음반 수.
+    sent: usize,
+    succeeded: bool,
+    error: Option<SearchError>,
+}
+
+impl SearchProgress {
+    /// 서버 하나의 답을 화면에 보낸다. (첫 음반의 번호, 음반들)을 돌려준다.
+    fn report(
+        &mut self,
+        outbox: &Outbox,
+        generation: u64,
+        found: Result<Vec<Album>, SearchError>,
+    ) -> (usize, Vec<Album>) {
+        let first = self.sent;
+        let albums = match found {
+            Ok(albums) => {
+                self.succeeded = true;
+                albums
+            }
+            Err(error) => {
+                self.error.get_or_insert(error);
+                Vec::new()
+            }
+        };
+        if !albums.is_empty() {
+            self.sent += albums.len();
+            outbox.send(Message::AlbumsFound(generation, albums.clone()));
+        }
+        self.waiting -= 1;
+        if self.waiting == 0 {
+            let error = self.error.as_ref().filter(|_| !self.succeeded);
+            let result = error.map_or(Ok(()), |error| Err(error.to_string()));
+            outbox.send(Message::SearchFinished(generation, result));
+        }
+        (first, albums)
+    }
+}
+
+/// 작은 표지들을 서버가 견딜 만큼 나누어 한꺼번에 받는다.
+fn download_all(
+    covers: &CoverSearch,
+    source: Source,
+    albums: &[Album],
+    done: impl Fn(usize, Option<Arc<Cover>>) + Sync,
+) {
+    let count = source.downloads();
+    thread::scope(|scope| {
+        for start in 0..count {
+            let done = &done;
+            scope.spawn(move || {
+                for (index, album) in albums.iter().enumerate().skip(start).step_by(count) {
+                    done(index, download(covers, album, ImageSize::Small));
+                }
+            });
+        }
+    });
 }
 
 /// 표지가 없거나 받지 못했으면 `None`. 표지 하나를 못 받아도 나머지는 고를 수 있어 오류로 다루지 않는다.

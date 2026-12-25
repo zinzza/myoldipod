@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align, Key, Layout, RichText};
 use ipod_core::Device;
 
+use crate::covers::google_images;
+use crate::library_view::Thumbnails;
 use crate::picker::{self, CoverPicker, Image};
 use crate::playlists::Playlists;
 use crate::queue::{Art, KnownSongs, Queue, sort_dropped};
@@ -27,6 +29,7 @@ pub struct App {
     unreadable: Vec<String>,
     pub(crate) selection: Selection,
     pub(crate) playlists: Playlists,
+    pub(crate) thumbnails: Thumbnails,
     /// `selection`과 `playlists`의 곡들이 들어 있는 기기.
     editing: Option<Device>,
     /// 고른 곡을 지울지 묻고 있는지.
@@ -112,6 +115,7 @@ impl App {
             unreadable: Vec::new(),
             selection: Selection::default(),
             playlists: Playlists::default(),
+            thumbnails: Thumbnails::default(),
             editing: None,
             confirm_remove: false,
             confirm_restore: None,
@@ -305,6 +309,8 @@ impl App {
                         self.selection.retain(&existing);
                         self.playlists.load(&library.listing.playlists, &existing);
                     }
+                    // 복원하면 같은 번호의 사진이 다른 그림이 될 수 있다.
+                    self.thumbnails = Thumbnails::default();
                     connected.library = Some(*library);
                 }
             }
@@ -385,13 +391,18 @@ impl App {
                 self.set_art(&target, Art::new(ctx, cover));
                 self.picker = None;
             }
-            Message::CoverFile(_, Err(error)) => self.notify(Err(error)),
+            Message::CoverFile(_, Err(error)) => match &mut self.picker {
+                Some(picker) => picker.warning = Some(error),
+                None => self.notify(Err(error)),
+            },
             Message::AlbumsFound(generation, albums) => {
                 if let Some(picker) = self.current_picker(generation) {
-                    match albums {
-                        Ok(albums) => picker.found(albums),
-                        Err(error) => picker.failed(error),
-                    }
+                    picker.found(albums);
+                }
+            }
+            Message::SearchFinished(generation, result) => {
+                if let Some(picker) = self.current_picker(generation) {
+                    picker.finish(result);
                 }
             }
             Message::CoverImage {
@@ -474,6 +485,13 @@ impl App {
             Some(picker::Action::PickFile) => {
                 let target = picker.target.clone();
                 self.open_dialog(FileDialog::Cover(target));
+            }
+            Some(picker::Action::OpenGoogle) => {
+                let url = google_images(&picker.artist, &picker.album);
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+            Some(picker::Action::Paste) => {
+                self.worker.paste_cover(picker.target.clone());
             }
             Some(picker::Action::Close) => self.picker = None,
         }

@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" alt="MyOldIpod icon">
+<img src="assets/icon.png" width="96" alt="MyOldIPod icon">
 
-<h1>MyOldIpod</h1>
+<h1>MyOldIPod</h1>
 
 <a href="assets/intro.mp4">
-  <img src="assets/intro.webp" width="880" alt="MyOldIpod demo: drag MP3s into the window, search for album art, pick a cover, and copy everything to an iPod nano. MP3를 끌어다 놓고, 표지를 검색해 고르고, 아이팟 나노에 한 번에 넣는다.">
+  <img src="assets/intro.webp" width="880" alt="MyOldIPod demo: drag MP3s into the window, search for album art, pick a cover, and copy everything to an iPod nano. MP3를 끌어다 놓고, 표지를 검색해 고르고, 아이팟 나노에 한 번에 넣는다.">
 </a>
 
 [Watch the 20-second intro · 20초 소개 영상 보기 (MP4, sound · 소리 포함)](assets/intro.mp4)
@@ -20,7 +20,7 @@
 **Put MP3s and album art on an iPod nano (6th generation). No iTunes needed.**<br>
 **iTunes 없이 아이팟 나노 6세대에 MP3와 앨범 사진을 넣는다.**
 
-[![Download for Windows · Windows용 다운로드](https://img.shields.io/badge/Download_for_Windows_%C2%B7_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-.exe-2ea44f?style=for-the-badge)](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe)
+[![Download for Windows · Windows용 다운로드](https://img.shields.io/badge/Download_for_Windows_%C2%B7_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-.exe-2ea44f?style=for-the-badge)](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIPod.exe)
 
 **[English](#english)** · **[한국어](#한국어)**
 
@@ -35,7 +35,8 @@ Unofficial. Not affiliated with Apple. · 비공식 프로그램이며 Apple과 
 [Install](#install) · [Getting started](#getting-started) · [Backups](#backups) · [Privacy](#privacy) · [Good to know](#good-to-know) · [Build](#build)
 
 - **Drag and drop.** Drop MP3s or whole folders into the window and copy them all at once. Songs already on the iPod are skipped.
-- **Album art.** Covers come from the MP3 or its folder. If there isn't one, search online and pick the one you like.
+- **Album art.** Covers come from the MP3 or its folder. If there isn't one, search online and pick the one you like, or paste a picture you copied in your browser.
+- **See what's on it.** Browse the iPod's songs with their covers, sorted by title, artist, or album.
 - **Tidy up.** Fill in missing covers, delete songs, and make playlists.
 - **Backed up first.** Every change to the iPod is backed up to your PC before it is written.
 
@@ -43,7 +44,7 @@ The app's interface is in Korean only for now. The guide below gives the Korean 
 
 ### Install
 
-1. Download [`MyOldIpod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe).
+1. Download [`MyOldIPod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIPod.exe).
 2. Put it in any folder and run it. There is no installer and nothing else to install.
 
 The program is not code-signed, so Windows may show "Windows protected your PC" the first time. Click `More info`, then `Run anyway`. You can check the file against [`SHA256SUMS.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/SHA256SUMS.txt).
@@ -59,33 +60,35 @@ The program is not code-signed, so Windows may show "Windows protected your PC" 
 
 1. Connect the iPod and start the app. The top right shows its drive letter and free space.
 2. On `곡 넣기` (Add songs), drop in MP3s or folders. You can edit the title, artist, and album. Your original files are not changed.
-3. For songs without a cover, click `표지 검색` (Search covers), pick one, and click `이 표지 쓰기` (Use this cover). You can also drop an image file into the window.
+3. For songs without a cover, click `표지 검색` (Search covers), pick one, and click `이 표지 쓰기` (Use this cover). If nothing fits, click `구글에서 찾기` (Search Google), copy a picture in your browser, and click `복사한 그림 붙여넣기` (Paste copied picture). You can also drop an image file into the window.
 4. Click `아이팟에 N곡 넣기` (Add N songs to iPod).
 5. When it finishes, safely remove the iPod in Windows, then unplug it.
 
 | Tab | What it does |
 | --- | --- |
 | `곡 넣기` Add songs | Add MP3s, edit their details, and choose covers |
-| `아이팟 곡 목록` Songs on iPod | Find songs, fill in covers, add songs to playlists, or delete them |
+| `아이팟 곡 목록` Songs on iPod | Find songs, sort them by clicking `제목` (Title), `아티스트` (Artist), or `앨범` (Album), fill in covers, add songs to playlists, or delete them |
 | `재생목록` Playlists | Create, rename, reorder, and delete playlists. Click `아이팟에 저장` (Save to iPod) to write the changes. Smart playlists are view-only |
 | `백업` Backups | Back up now, or restore an earlier backup |
 
 ### Backups
 
-Backups are kept in `%USERPROFILE%\MyOldIpod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored.
+Backups are kept in `%USERPROFILE%\MyOldIPod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored.
 
 Old backups are not deleted automatically. Delete the folders you no longer need.
 
 ### Privacy
 
-The app goes online only when you search for covers. It sends the artist and album name, plus the app's name, version, and repository address, to [MusicBrainz](https://musicbrainz.org), and downloads images from the [Cover Art Archive](https://coverartarchive.org).
+The app goes online only when you search for covers. It sends the artist and album name to Apple's [iTunes Search](https://performance-partners.apple.com/search-api), [Deezer](https://www.deezer.com), and [MusicBrainz](https://musicbrainz.org), and downloads images from Apple, Deezer, and the [Cover Art Archive](https://coverartarchive.org). MusicBrainz also gets the app's name, version, and repository address, as it requires.
+
+`구글에서 찾기` (Search Google) opens a Google image search for the artist and album in your browser.
 
 ### Good to know
 
 - **Don't unplug the iPod while the app is writing.**
 - Adding a song with its cover and playing it has been confirmed on a real iPod nano. **Filling in covers for existing songs, deleting songs, playlists, and restoring a backup have not.** They were tested only on copies of a real iPod's data. Try them with a song or two first.
 - If you sync with iTunes later, it may undo changes made here. This has not been tested.
-- Cover search is sometimes busy. Try again in a moment, or use an image file.
+- Covers belong to their owners. Use them for your own iPod.
 
 ### Build
 
@@ -95,7 +98,7 @@ You need [Rust](https://rustup.rs) (stable, MSVC) and the C++ tools from Visual 
 cargo build --release -p ipod-app
 ```
 
-This creates `target\release\MyOldIpod.exe`. Developer notes are in [Docs/development.md](Docs/development.md) (Korean).
+This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/development.md](Docs/development.md) (Korean).
 
 ---
 
@@ -104,13 +107,14 @@ This creates `target\release\MyOldIpod.exe`. Developer notes are in [Docs/develo
 [설치](#설치) · [처음 쓰기](#처음-쓰기) · [백업](#백업) · [개인정보](#개인정보) · [주의사항](#주의사항) · [빌드](#빌드)
 
 - **끌어다 놓기.** MP3나 폴더를 창에 놓고 한 번에 넣는다. 아이팟에 이미 있는 곡은 빼고 넣는다.
-- **앨범 사진.** MP3나 폴더에 있는 사진을 자동으로 쓴다. 없으면 검색해서 마음에 드는 것을 고른다.
+- **앨범 사진.** MP3나 폴더에 있는 사진을 자동으로 쓴다. 없으면 검색해서 마음에 드는 것을 고르거나, 브라우저에서 복사한 그림을 붙여 넣는다.
+- **곡 목록.** 아이팟에 든 곡을 앨범 사진과 함께 보고, 제목·아티스트·앨범 순으로 정렬한다.
 - **정리.** 사진이 없는 곡에 사진을 채우고, 곡을 지우고, 재생목록을 만든다.
 - **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다.
 
 ### 설치
 
-1. [`MyOldIpod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIpod.exe)를 받는다.
+1. [`MyOldIPod.exe`](https://github.com/zinzza/myoldipod/releases/latest/download/MyOldIPod.exe)를 받는다.
 2. 원하는 폴더에 두고 실행한다. 설치 과정이 없고 따로 깔 것도 없다.
 
 서명하지 않은 프로그램이라 처음 실행할 때 Windows가 "PC 보호" 창을 띄울 수 있다. `추가 정보`를 누른 뒤 `실행`을 누른다. 받은 파일은 [`SHA256SUMS.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/SHA256SUMS.txt)로 대조할 수 있다.
@@ -126,33 +130,35 @@ This creates `target\release\MyOldIpod.exe`. Developer notes are in [Docs/develo
 
 1. 아이팟을 연결하고 앱을 켠다. 오른쪽 위에 드라이브와 남은 공간이 나온다.
 2. `곡 넣기`에 MP3나 폴더를 끌어다 놓는다. 제목, 아티스트, 앨범을 고칠 수 있고 원본 파일은 바뀌지 않는다.
-3. 사진이 없는 곡은 `표지 검색`을 눌러 고른 뒤 `이 표지 쓰기`를 누른다. 그림 파일을 창에 놓아도 된다.
+3. 사진이 없는 곡은 `표지 검색`을 눌러 고른 뒤 `이 표지 쓰기`를 누른다. 마음에 드는 것이 없으면 `구글에서 찾기`를 눌러 브라우저에서 그림을 복사하고 `복사한 그림 붙여넣기`를 누른다. 그림 파일을 창에 놓아도 된다.
 4. `아이팟에 N곡 넣기`를 누른다.
 5. 끝나면 Windows에서 아이팟을 안전하게 제거한 뒤 분리한다.
 
 | 화면 | 하는 일 |
 | --- | --- |
 | `곡 넣기` | MP3를 담고, 정보를 고치고, 표지를 정한다 |
-| `아이팟 곡 목록` | 들어 있는 곡을 찾아 사진을 채우거나, 재생목록에 담거나, 지운다 |
+| `아이팟 곡 목록` | 들어 있는 곡을 찾고, `제목`·`아티스트`·`앨범`을 눌러 정렬하고, 사진을 채우거나, 재생목록에 담거나, 지운다 |
 | `재생목록` | 만들고, 이름과 순서를 바꾸고, 지운다. `아이팟에 저장`을 눌러야 아이팟에 쓴다. 스마트 재생목록은 보기만 한다 |
 | `백업` | 지금 백업하거나 이전 백업으로 되돌린다 |
 
 ### 백업
 
-백업은 `%USERPROFILE%\MyOldIpod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다.
+백업은 `%USERPROFILE%\MyOldIPod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다.
 
 오래된 백업을 자동으로 지우지 않는다. 필요 없는 폴더는 직접 지운다.
 
 ### 개인정보
 
-표지를 검색할 때만 인터넷을 쓴다. 아티스트와 앨범 이름, 그리고 앱의 이름, 버전, 저장소 주소를 [MusicBrainz](https://musicbrainz.org)로 보내고, 그림은 [Cover Art Archive](https://coverartarchive.org)에서 받는다.
+표지를 검색할 때만 인터넷을 쓴다. 아티스트와 앨범 이름을 애플의 [iTunes Search](https://performance-partners.apple.com/search-api), [Deezer](https://www.deezer.com), [MusicBrainz](https://musicbrainz.org)로 보내고, 그림은 애플, Deezer, [Cover Art Archive](https://coverartarchive.org)에서 받는다. MusicBrainz에는 그쪽 규칙에 따라 앱의 이름, 버전, 저장소 주소도 보낸다.
+
+`구글에서 찾기`는 브라우저에서 아티스트와 앨범 이름으로 구글 이미지 검색을 연다.
 
 ### 주의사항
 
 - **앱이 쓰는 동안에는 아이팟을 뽑지 않는다.**
 - 곡과 앨범 사진을 넣고 재생하는 것은 실제 아이팟 나노에서 확인했다. **기존 곡에 사진 채우기, 곡 삭제, 재생목록, 백업 복원은 아직 실제 아이팟에서 확인하지 못했다.** 실제 아이팟 데이터의 사본으로만 테스트했다. 처음에는 한두 곡으로 해 본다.
 - 나중에 iTunes로 동기화하면 여기서 바꾼 내용이 되돌아갈 수 있다. 확인해 보지 않았다.
-- 표지 검색 서버가 바쁠 때가 있다. 잠시 뒤에 다시 검색하거나 그림 파일을 쓴다.
+- 표지의 권리는 원래 주인에게 있다. 내 아이팟에만 쓴다.
 
 ### 빌드
 
@@ -162,7 +168,7 @@ This creates `target\release\MyOldIpod.exe`. Developer notes are in [Docs/develo
 cargo build --release -p ipod-app
 ```
 
-`target\release\MyOldIpod.exe`가 만들어진다. 명령줄 도구, 테스트, 코드 구성은 [개발 안내](Docs/development.md)에 있다.
+`target\release\MyOldIPod.exe`가 만들어진다. 명령줄 도구, 테스트, 코드 구성은 [개발 안내](Docs/development.md)에 있다.
 
 ---
 
@@ -174,5 +180,5 @@ cargo build --release -p ipod-app
 
 - [dstaley/hashab](https://github.com/dstaley/hashab) (The Unlicense) — the database signature, ported to Rust in `crates/hashab` · DB 서명 계산을 Rust로 옮겼다. `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
 - [AI-Account-Switcher](https://github.com/zinzza/AI-Account-Switcher) ([MIT](scripts/LICENSE-AI-Account-Switcher)) — the scripts in `scripts/` and the release guide are adapted from it · `scripts/`의 스크립트와 배포 절차 문서를 가져와 고쳤다.
-- [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org) — cover search · 표지 검색
+- [iTunes Search](https://performance-partners.apple.com/search-api), [Deezer](https://www.deezer.com), [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org) — cover search · 표지 검색
 - Licenses of the bundled libraries · 함께 들어간 라이브러리의 라이선스: [`THIRD-PARTY-LICENSES.txt`](https://github.com/zinzza/myoldipod/releases/latest/download/THIRD-PARTY-LICENSES.txt)

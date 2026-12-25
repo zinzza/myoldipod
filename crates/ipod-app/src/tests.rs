@@ -13,12 +13,12 @@ use eframe::egui::{self, DroppedFile, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ipod_core::{
-    BackupStore, Device, Mp3, Playlist, SongEntry, SongToAdd, add_songs, list_songs, testing,
+    BackupStore, Cover, Device, Mp3, Playlist, SongEntry, SongToAdd, add_songs, list_songs, testing,
 };
 use tempfile::TempDir;
 
 use crate::app::App;
-use crate::covers::tests::{FakeServer, TWO_ALBUMS};
+use crate::covers::tests::{FakeServer, TWO_ALBUMS, apple_album};
 use crate::queue::{Dropped, sort_dropped};
 use crate::work::Services;
 
@@ -28,6 +28,8 @@ struct Fixture {
     /// 지금 연결된 기기들.
     connected: Arc<Mutex<Vec<Device>>>,
     server: FakeServer,
+    /// 다른 프로그램에서 복사한 그림(PNG).
+    clipboard: Arc<Mutex<Option<Vec<u8>>>>,
     window: Vec2,
 }
 
@@ -48,16 +50,19 @@ impl Fixture {
             device,
             temp,
             server,
+            clipboard: Arc::default(),
             window: vec2(1080.0, 720.0),
         }
     }
 
     fn app(&self) -> Harness<'static, App> {
         let connected = self.connected.clone();
+        let clipboard = self.clipboard.clone();
         let services = Services {
             find_devices: Box::new(move || Ok(connected.lock().unwrap().clone())),
             backups: BackupStore::new(self.temp.path().join("backups")),
             covers: self.server.search(),
+            clipboard: Box::new(move || Cover::decode(clipboard.lock().unwrap().as_ref()?).ok()),
         };
         Harness::builder()
             .with_size(self.window)
@@ -305,6 +310,116 @@ fn explains_when_no_cover_is_found() {
 }
 
 #[test]
+fn shows_fast_results_before_slow_ones() {
+    let mut fixture = Fixture::new();
+    let (release, wait_for_release) = std::sync::mpsc::channel::<()>();
+    let wait_for_release = Mutex::new(wait_for_release);
+    // 그림은 다른 가짜 서버에서 받는다. 느린 서버가 답하지 않는 동안에도 받을 수 있어야 한다.
+    let images = FakeServer::start(|_| (200, image([240, 180, 30])));
+    let url = images.url.clone();
+    fixture.server = FakeServer::start(move |path| match path {
+        path if path.starts_with("/apple") => (200, apple_album(&url, "가수", "빠른 앨범").into()),
+        path if path.starts_with("/deezer") => (503, vec![]),
+        path if path.contains("/front-") => (200, image([200, 40, 40])),
+        _ => {
+            let _ = wait_for_release.lock().unwrap().recv();
+            (200, TWO_ALBUMS.into())
+        }
+    });
+    let song = fixture.mp3("1.mp3", "Song", "가수", "앨범");
+    let mut app = fixture.app();
+    drop_files(&mut app, &[&song]);
+    wait_for(&mut app, "표지 검색");
+    click(&mut app, "표지 검색");
+    wait_enabled(&mut app, "가수 - 빠른 앨범");
+    assert!(app.query_by_label("더 찾는 중…").is_some());
+    // 느린 결과가 뒤에 붙어도 고른 표지는 그대로다.
+    click(&mut app, "가수 - 빠른 앨범");
+    wait_enabled(&mut app, "이 표지 쓰기");
+    screenshot(&mut app, "18-빠른-결과-먼저");
+    release.send(()).unwrap();
+    wait_enabled(&mut app, "DJ & DOC - First");
+    assert!(app.query_by_label("더 찾는 중…").is_none());
+    screenshot(&mut app, "19-모든-결과");
+    click(&mut app, "이 표지 쓰기");
+    let queue = &app.state().queue;
+    let cover = &queue.songs()[0].art.as_ref().unwrap().cover;
+    assert_eq!(cover.rgb().2[..3], [240, 180, 30]);
+}
+
+#[test]
+fn uses_a_copied_picture() {
+    let fixture = Fixture::new();
+    let song = fixture.mp3("1.mp3", "Song", "nothing", "nothing");
+    let mut app = fixture.app();
+    drop_files(&mut app, &[&song]);
+    wait_for(&mut app, "표지 검색");
+    click(&mut app, "표지 검색");
+    app.get_by_label("구글에서 찾기").click();
+    app.step();
+    let opened = app.output().platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::OpenUrl(open)
+            if open.url.starts_with("https://www.google.com/search?udm=2&q=nothing+nothing"))
+    });
+    assert!(opened);
+
+    click(&mut app, "복사한 그림 붙여넣기");
+    wait_for(&mut app, "복사한 그림이 없습니다");
+    screenshot(&mut app, "20-복사한-그림-없음");
+    *fixture.clipboard.lock().unwrap() = Some(image([5, 6, 7]));
+    click(&mut app, "복사한 그림 붙여넣기");
+    wait(&mut app, "표지", |app| {
+        app.state().queue.songs()[0].art.is_some()
+    });
+    assert!(app.query_by_label("이 표지 쓰기").is_none(), "창을 닫는다");
+}
+
+#[test]
+fn sorts_the_song_list() {
+    let fixture = Fixture::new();
+    let songs = [
+        ("A", "나 가수", "하 앨범"),
+        ("B", "가 가수", "하 앨범"),
+        ("C", "다 가수", "가 앨범"),
+    ];
+    let mut app = library_app(&fixture, &songs);
+    let order = |app: &Harness<App>| {
+        let mut rows = ["A", "B", "C"].map(|title| (app.get_by_label(title).rect().top(), title));
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.map(|(_, title)| title).concat()
+    };
+    assert_eq!(order(&app), "ABC");
+    click(&mut app, "제목 ▲");
+    assert_eq!(order(&app), "CBA");
+    click(&mut app, "아티스트");
+    assert_eq!(order(&app), "BAC");
+    click(&mut app, "앨범");
+    assert_eq!(order(&app), "CBA");
+    click(&mut app, "앨범 ▲");
+    assert_eq!(order(&app), "ABC");
+    click(&mut app, "앨범 ▼");
+
+    // 이어서 고르기와 재생목록에 담기도 보이는 순서를 따른다.
+    click(&mut app, "C");
+    app.get_by_label("B")
+        .click_modifiers(egui::Modifiers::SHIFT);
+    app.run_steps(3);
+    assert!(app.query_by_label("2곡 고름").is_some());
+    click(&mut app, "재생목록에 넣기");
+    click(&mut app, "새 재생목록에 넣기");
+    let draft = &app.state().playlists.drafts()[0];
+    let titles: Vec<_> = draft
+        .songs
+        .iter()
+        .map(|id| {
+            let songs = fixture.songs();
+            songs.into_iter().find(|song| song.id == *id).unwrap().title
+        })
+        .collect();
+    assert_eq!(titles, ["C", "B"]);
+}
+
+#[test]
 fn backs_up_and_restores() {
     let fixture = Fixture::new();
     let song = fixture.mp3("a.mp3", "Song", "Artist", "Album");
@@ -427,6 +542,12 @@ fn fills_covers_of_songs_on_the_ipod() {
     assert_eq!(artwork, [true, true, true, false]);
     wait_for(&mut app, "사진 없는 곡 1곡");
     assert!(app.query_by_label_contains("아이팟에 쓰기").is_none());
+    click(&mut app, "사진 없는 곡만");
+    for (title, has_picture) in [("A", true), ("B", true), ("C", true), ("D", false)] {
+        let label = format!("{title} 사진");
+        assert_eq!(app.query_by_label(&label).is_some(), has_picture, "{title}");
+    }
+    screenshot(&mut app, "21-썸네일");
 }
 
 #[test]

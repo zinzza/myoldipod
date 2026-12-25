@@ -40,10 +40,10 @@ try {
     finally { $env:CFLAGS = $previous }
 
     New-Item -ItemType Directory -Force publish | Out-Null
-    Copy-Item target/release/MyOldIpod.exe publish/ -Force
-    $built = (Get-Item publish/MyOldIpod.exe).VersionInfo.ProductVersion
+    Copy-Item target/release/MyOldIPod.exe publish/ -Force
+    $built = (Get-Item publish/MyOldIPod.exe).VersionInfo.ProductVersion
     if ($built -ne $version) { throw "exe의 버전이 $built 입니다. $version 이어야 합니다." }
-    $bytes = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD/publish/MyOldIpod.exe"))
+    $bytes = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD/publish/MyOldIPod.exe"))
     if ($bytes.Contains("\Users\$env:USERNAME\")) { throw 'exe에 이 PC의 사용자 폴더 경로가 들어 있습니다.' }
 
     Write-Host '== 라이선스 고지'
@@ -71,9 +71,9 @@ try {
     $edonr = Get-Content crates/hashab/src/edonr.rs | Where-Object { $_ -match '^//!' } | ForEach-Object { $_ -replace '^//! ?' }
     $fonts = $packages.Where({ $_.name -eq 'epaint_default_fonts' })[0]
     $fontNotices = Get-ChildItem (Join-Path (Split-Path $fonts.manifest_path) 'fonts') -Filter '*.txt' | ForEach-Object { "`n==== $($_.Name)"; Get-Content $_ -Raw }
-    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIpod includes the following third-party software.', '', "==== EDON-R'") + $edonr + $notices + $fullTexts + $fontNotices) -Encoding utf8
+    Set-Content publish/THIRD-PARTY-LICENSES.txt (@('MyOldIPod includes the following third-party software.', '', "==== EDON-R'") + $edonr + $notices + $fullTexts + $fontNotices) -Encoding utf8
 
-    $sums = foreach ($name in 'MyOldIpod.exe', 'THIRD-PARTY-LICENSES.txt') {
+    $sums = foreach ($name in 'MyOldIPod.exe', 'THIRD-PARTY-LICENSES.txt') {
         "$((Get-FileHash "publish/$name" -Algorithm SHA256).Hash.ToLower())  $name"
     }
     Set-Content publish/SHA256SUMS.txt (($sums -join "`n") + "`n") -NoNewline -Encoding ascii

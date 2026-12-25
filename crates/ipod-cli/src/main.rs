@@ -20,7 +20,7 @@ const USAGE: &str = "\
                       MP3 한 곡과 앨범 사진을 넣는다. 먼저 백업한다
                       그림을 생략하면 MP3에 들어 있는 사진을 쓴다
   backup [폴더]       DB와 앨범 사진을 PC에 백업한다(읽기 전용)
-                      폴더를 생략하면 사용자 폴더의 MyOldIpod\\Backups 아래에 만든다
+                      폴더를 생략하면 사용자 폴더의 MyOldIPod\\Backups 아래에 만든다
   restore <백업 폴더> 백업한 상태로 아이팟을 되돌린다";
 
 fn main() -> ExitCode {

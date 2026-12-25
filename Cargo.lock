@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "hashab"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "hashbrown"
@@ -1852,8 +1852,9 @@ dependencies = [
 
 [[package]]
 name = "ipod-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -1869,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "ipod-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ipod-core",
  "unicode-width",
@@ -1877,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "ipod-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "fs4",

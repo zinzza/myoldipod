@@ -1,15 +1,26 @@
 //! "아이팟 곡 목록"에서 고른 곡과, 아직 아이팟에 쓰지 않은 사진.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::Modifiers;
-use ipod_core::{Cover, SongEntry};
+use ipod_core::{Cover, Listing, SongEntry};
 
 use crate::queue::Art;
 
+/// 목록을 놓는 기준.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SortBy {
+    #[default]
+    Title,
+    Artist,
+    Album,
+}
+
 #[derive(Default)]
 pub struct Selection {
+    pub sort_by: SortBy,
+    pub descending: bool,
     pub filter: String,
     pub only_without_art: bool,
     songs: BTreeSet<i64>,
@@ -30,6 +41,40 @@ impl Selection {
         [&song.title, artist, album]
             .iter()
             .any(|text| text.to_lowercase().contains(&filter))
+    }
+
+    /// 지금 조건에 맞는 곡들을 화면에 놓을 순서로 돌려준다.
+    pub fn shown<'a>(&self, listing: &'a Listing) -> Vec<&'a SongEntry> {
+        let mut songs = self.sorted(listing);
+        songs.retain(|song| self.shows(song));
+        songs
+    }
+
+    /// 모든 곡을 화면에 놓을 순서로 돌려준다.
+    pub fn sorted<'a>(&self, listing: &'a Listing) -> Vec<&'a SongEntry> {
+        let by_id = |order: &[i64]| -> Vec<&SongEntry> {
+            let songs = listing.songs.iter().map(|song| (song.id, song));
+            let songs: HashMap<i64, &SongEntry> = songs.collect();
+            order
+                .iter()
+                .filter_map(|id| songs.get(id).copied())
+                .collect()
+        };
+        let mut songs = match self.sort_by {
+            SortBy::Title => listing.songs.iter().collect(),
+            SortBy::Artist => by_id(&listing.by_artist),
+            SortBy::Album => by_id(&listing.by_album),
+        };
+        if self.descending {
+            songs.reverse();
+        }
+        songs
+    }
+
+    /// 머리글을 눌렀을 때. 같은 것을 다시 누르면 순서를 뒤집는다.
+    pub fn sort(&mut self, by: SortBy) {
+        self.descending = self.sort_by == by && !self.descending;
+        self.sort_by = by;
     }
 
     pub fn contains(&self, song: i64) -> bool {

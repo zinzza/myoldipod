@@ -2,8 +2,9 @@
 //!
 //! 형식은 `Docs/Research/01-device-format.md`에 정리했다. 모든 수는 리틀 엔디언이다.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbImage};
@@ -37,14 +38,25 @@ impl fmt::Debug for Cover {
 impl Cover {
     /// JPEG나 PNG를 읽는다. 큰 그림은 줄여서 갖고 있는다.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let mut image = image::load_from_memory(bytes).map_err(Error::Cover)?;
+        let image = image::load_from_memory(bytes).map_err(Error::Cover)?;
+        Ok(Self::shrink(image, bytes.len() as u32))
+    }
+
+    /// RGBA 픽셀(한 점에 4바이트)로 만든다. 크기가 맞지 않으면 `None`.
+    pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
+        let source_size = u32::try_from(pixels.len()).ok()?;
+        let image = image::RgbaImage::from_raw(width, height, pixels)?;
+        (width > 0 && height > 0).then(|| Self::shrink(image.into(), source_size))
+    }
+
+    fn shrink(mut image: DynamicImage, source_size: u32) -> Self {
         if image.width().max(image.height()) > MAX_SIDE {
             image = image.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
         }
-        Ok(Self {
+        Self {
             image: flatten(image),
-            source_size: bytes.len() as u32,
-        })
+            source_size,
+        }
     }
 
     /// 너비, 높이, RGB 픽셀(한 점에 3바이트).
@@ -79,6 +91,69 @@ impl Cover {
             })
             .collect()
     }
+}
+
+/// 기기에 들어 있는 작은 앨범 사진.
+#[derive(PartialEq, Eq)]
+pub struct Thumbnail {
+    /// 기기의 사진 번호. 여러 곡이 한 사진을 함께 쓸 수 있다.
+    pub image: u32,
+    /// 한 변의 길이.
+    pub side: u32,
+    /// RGB 픽셀(한 점에 3바이트).
+    pub rgb: Vec<u8>,
+}
+
+impl fmt::Debug for Thumbnail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Thumbnail({}, {}×{})", self.image, self.side, self.side)
+    }
+}
+
+/// 목록에 보여 주기에 넉넉한 크기.
+const LIST_SIDE: u32 = 56;
+
+/// 모든 사진을 목록에 쓸 크기로 읽는다. 열쇠는 사진 번호다.
+pub(crate) fn thumbnails(
+    database: &[u8],
+    read_file: impl FnOnce(&str) -> Result<Vec<u8>, Error>,
+) -> Result<HashMap<u32, Arc<Thumbnail>>, Error> {
+    let layout = Layout::parse(database)?;
+    if layout.images.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let formats = layout.formats.iter();
+    let format = formats
+        .min_by_key(|format| (format.side < LIST_SIDE, format.side.abs_diff(LIST_SIDE)))
+        .ok_or(DAMAGED)?;
+    let pixels = read_file(&format.file_name())?;
+    let mut found = HashMap::new();
+    for &item in &layout.images {
+        let entry = &database[item..];
+        let image = read_u32(entry, 0x10)?;
+        let offsets = thumbnail_offsets(entry)?;
+        let offset = offsets.iter().find(|(id, _)| *id == format.id);
+        // 픽셀이 없는 사진 하나 때문에 나머지를 못 보여 주지는 않는다.
+        let slot = offset.and_then(|&(_, offset)| {
+            let start = offset as usize;
+            pixels.get(start..start.checked_add(format.slot_size() as usize)?)
+        });
+        if let Some(slot) = slot {
+            let thumbnail = Thumbnail {
+                image,
+                side: format.side,
+                rgb: slot.chunks_exact(2).flat_map(rgb565_to_rgb).collect(),
+            };
+            found.insert(image, Arc::new(thumbnail));
+        }
+    }
+    Ok(found)
+}
+
+fn rgb565_to_rgb(pixel: &[u8]) -> [u8; 3] {
+    let value = u16::from_le_bytes([pixel[0], pixel[1]]);
+    let (r, g, b) = (value >> 11, value >> 5 & 0x3f, value & 0x1f);
+    [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2].map(|value| value as u8)
 }
 
 /// 투명한 부분을 흰 바탕에 얹는다.
@@ -621,6 +696,42 @@ pub(crate) mod tests {
         assert_eq!([2, 3].map(|i| offset(items[i])), [15488, 15488 * 3]);
         let colors = files["F1085_1.ithmb"].chunks(15488).map(|slot| slot[0]);
         assert_eq!(colors.collect::<Vec<_>>(), [0, 0x1f, 0, 0x1f]);
+    }
+
+    #[test]
+    fn reads_thumbnails_back() {
+        let red = Cover::decode(&png(10, 10, [255, 0, 0])).unwrap();
+        let blue = Cover::decode(&png(10, 10, [0, 0, 255])).unwrap();
+        let mut files = HashMap::new();
+        let images = [image(1, &red), image(2, &blue)];
+        let database = apply(&mut files, &empty_database(), &images, &[]).database;
+        let read = |files: &HashMap<String, Vec<u8>>| {
+            thumbnails(&database, |name| Ok(files[name].clone())).unwrap()
+        };
+        let found = read(&files);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[&100].side, found[&100].rgb.len()), (58, 58 * 58 * 3));
+        assert_eq!(found[&100].rgb[..3], [255, 0, 0]);
+        assert_eq!(found[&101].rgb[..3], [0, 0, 255]);
+        // 픽셀 파일이 짧으면 있는 사진만 읽는다.
+        files
+            .get_mut("F1089_1.ithmb")
+            .unwrap()
+            .truncate(58 * 58 * 3);
+        assert_eq!(read(&files).into_keys().collect::<Vec<_>>(), [100]);
+        assert!(
+            thumbnails(&empty_database(), |_| Err(DAMAGED))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn makes_a_cover_from_copied_pixels() {
+        let cover = Cover::from_rgba(2, 1, vec![9, 8, 7, 255, 0, 0, 0, 0]).unwrap();
+        assert_eq!(cover.rgb(), (2, 1, &[9, 8, 7, 255, 255, 255][..]));
+        assert!(Cover::from_rgba(2, 2, vec![0; 4]).is_none());
+        assert!(Cover::from_rgba(0, 0, vec![]).is_none());
     }
 
     #[test]

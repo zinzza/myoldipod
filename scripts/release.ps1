@@ -55,15 +55,15 @@ try {
     $options += $NotesFile ? @('--notes-file', $NotesFile) : @('--generate-notes')
     if ($tag.Contains('-')) { $options += '--prerelease' }
     Invoke-Checked '릴리즈 만들기' {
-        gh release create $tag publish/MyOldIpod.exe publish/THIRD-PARTY-LICENSES.txt publish/SHA256SUMS.txt @options
+        gh release create $tag publish/MyOldIPod.exe publish/THIRD-PARTY-LICENSES.txt publish/SHA256SUMS.txt @options
     }
 
     # 로그인 없이 사용자가 받는 주소 그대로 받아 견준다
     $download = New-TemporaryFile
     try {
-        $url = "https://github.com/$repo/releases/download/$tag/MyOldIpod.exe"
+        $url = "https://github.com/$repo/releases/download/$tag/MyOldIPod.exe"
         Invoke-WebRequest $url -OutFile $download -MaximumRetryCount 5 -RetryIntervalSec 3
-        $expected = (Get-FileHash publish/MyOldIpod.exe -Algorithm SHA256).Hash
+        $expected = (Get-FileHash publish/MyOldIPod.exe -Algorithm SHA256).Hash
         if ((Get-FileHash $download -Algorithm SHA256).Hash -ne $expected) { throw "받은 파일이 올린 파일과 다릅니다: $url" }
     }
     finally { Remove-Item $download }

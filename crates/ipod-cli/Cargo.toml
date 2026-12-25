@@ -1,6 +1,6 @@
 [package]
 name = "ipod-cli"
-description = "MyOldIpod 명령줄 도구"
+description = "MyOldIPod 명령줄 도구"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

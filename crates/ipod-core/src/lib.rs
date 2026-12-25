@@ -23,7 +23,7 @@ pub mod testing;
 mod usb;
 
 pub use add::{AddedSong, Progress, SongToAdd, add_songs};
-pub use artwork::Cover;
+pub use artwork::{Cover, Thumbnail};
 pub use backup::{Backup, RestoreReport};
 pub use covers::{embedded_cover, set_covers};
 pub use device::{Device, SignatureReport};

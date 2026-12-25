@@ -17,10 +17,10 @@ impl BackupStore {
         Self { root: root.into() }
     }
 
-    /// 사용자 폴더 아래의 `MyOldIpod/Backups`. 사용자 폴더를 모르면 `None`.
+    /// 사용자 폴더 아래의 `MyOldIPod/Backups`. 사용자 폴더를 모르면 `None`.
     pub fn in_home() -> Option<Self> {
         let home = std::env::home_dir()?;
-        Some(Self::new(home.join("MyOldIpod").join("Backups")))
+        Some(Self::new(home.join("MyOldIPod").join("Backups")))
     }
 
     pub fn root(&self) -> &Path {

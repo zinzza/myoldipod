@@ -9,7 +9,7 @@
 | `cargo run -p ipod-cli -- list` | 들어 있는 곡 보기 | 안 함 |
 | `cargo run -p ipod-cli -- add <MP3> [--cover <그림>]` | MP3 한 곡과 앨범 사진 넣기 | 함 |
 | `cargo run -p ipod-cli -- verify` | DB 서명 확인 | 안 함 |
-| `cargo run -p ipod-cli -- backup` | DB와 앨범 사진을 `사용자 폴더\MyOldIpod\Backups`에 백업 | 안 함 |
+| `cargo run -p ipod-cli -- backup` | DB와 앨범 사진을 `사용자 폴더\MyOldIPod\Backups`에 백업 | 안 함 |
 | `cargo run -p ipod-cli -- restore <백업 폴더>` | 백업 당시로 되돌리기 | 함 |
 
 `add`는 넣기 전에 자동으로 백업하고, 쓰다가 실패하면 되돌린다. `--cover`를 생략하면 MP3에 들어 있는 사진을 쓴다.
@@ -30,12 +30,14 @@ cargo test --workspace
 $env:MYOLDIPOD_BACKUP = "<백업 폴더>"; $env:MYOLDIPOD_MUSIC = "<음악 폴더>"; cargo test --workspace -- --include-ignored
 ```
 
+`MYOLDIPOD_SCREENSHOTS`에 폴더를 적으면 화면 테스트가 화면을 그림으로 저장한다. 그래픽 장치를 여러 개 동시에 만들고 닫으면 드라이버가 죽을 수 있으므로 `-- --test-threads=1`을 붙인다. 2026-12-25에 NVIDIA 드라이버(32.0.15.9571) 안에서 힙 손상이 한 번 났다.
+
 | 크레이트 | 역할 |
 | --- | --- |
 | `crates/hashab` | DB 서명 계산 |
 | `crates/ipod-core` | 기기 찾기, 곡 추가·삭제·목록, 앨범 사진, 재생목록, 서명 확인, 백업과 복원 |
 | `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
-| `crates/ipod-app` | 화면 앱 `MyOldIpod.exe`: 끌어다 놓기, 곡 목록, 표지 검색, 재생목록, 백업과 복원 |
+| `crates/ipod-app` | 화면 앱 `MyOldIPod.exe`: 끌어다 놓기, 곡 목록, 표지 검색, 재생목록, 백업과 복원 |
 
 작업 규칙은 [Rules](Rules/README.md)를 따른다. `crates/hashab`은 [dstaley/hashab](https://github.com/dstaley/hashab)(The Unlicense)을 옮긴 것이고, `edonr.rs`에는 원저작자의 고지를 그대로 두었다.
 

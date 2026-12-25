@@ -1,17 +1,35 @@
 //! "아이팟 곡 목록" 화면: 곡을 골라 사진을 넣고, 재생목록에 담고, 지운다.
 
-use eframe::egui::{self, Align, Layout, RichText, Sense};
+use std::collections::HashMap;
+
+use eframe::egui::{self, Align, Layout, RichText, Sense, TextureHandle, Vec2};
 use egui_extras::{Column, TableBuilder};
-use ipod_core::{Listing, SongEntry};
+use ipod_core::{Listing, SongEntry, Thumbnail};
 
 use crate::app::{App, Connection, CoverTarget, FileDialog};
 use crate::covers::search_name;
-use crate::selection::Selection;
+use crate::selection::{Selection, SortBy};
 use crate::theme;
 
-const ROW_HEIGHT: f32 = 26.0;
+const HEADER_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 44.0;
+const THUMBNAIL: f32 = 38.0;
 /// 지우기 전에 이름을 보여 줄 곡 수.
 const NAMED_SONGS: usize = 6;
+
+/// 화면에 한 번이라도 나온 앨범 사진. 열쇠는 기기의 사진 번호다.
+#[derive(Default)]
+pub struct Thumbnails(HashMap<u32, TextureHandle>);
+
+impl Thumbnails {
+    fn texture(&mut self, ctx: &egui::Context, thumbnail: &Thumbnail) -> &TextureHandle {
+        self.0.entry(thumbnail.image).or_insert_with(|| {
+            let size = [thumbnail.side as usize; 2];
+            let image = egui::ColorImage::from_rgb(size, &thumbnail.rgb);
+            ctx.load_texture("thumbnail", image, egui::TextureOptions::LINEAR)
+        })
+    }
+}
 
 /// 고른 곡들로 할 일.
 enum Action {
@@ -66,12 +84,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .inner;
             warnings(listing, ui);
             ui.add_space(4.0);
-            let shown = listing
-                .songs
-                .iter()
-                .filter(|song| app.selection.shows(song));
-            let shown: Vec<&SongEntry> = shown.collect();
-            table(&mut app.selection, &shown, ui);
+            table(&mut app.selection, &mut app.thumbnails, listing, ui);
             action
         })
         .inner;
@@ -188,7 +201,72 @@ fn warnings(listing: &Listing, ui: &mut egui::Ui) {
     }
 }
 
-fn table(selection: &mut Selection, shown: &[&SongEntry], ui: &mut egui::Ui) {
+/// 누르면 그 순서로 정렬하는 머리글.
+fn sort_header(ui: &mut egui::Ui, selection: &mut Selection, by: SortBy, title: &str) {
+    let arrow = match (selection.sort_by == by, selection.descending) {
+        (false, _) => "",
+        (true, false) => " ▲",
+        (true, true) => " ▼",
+    };
+    let text = RichText::new(format!("{title}{arrow}")).strong();
+    let button = egui::Button::new(text).frame(false).truncate();
+    let response = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{title} 순으로 정렬. 다시 누르면 거꾸로"));
+    if response.clicked() {
+        selection.sort(by);
+    }
+}
+
+/// 곡의 앨범 사진. 아직 아이팟에 쓰지 않은 사진에는 테두리를 두른다.
+fn album_art(
+    ui: &mut egui::Ui,
+    selection: &Selection,
+    thumbnails: &mut Thumbnails,
+    song: &SongEntry,
+    thumbnail: Option<&Thumbnail>,
+) {
+    let size = Vec2::splat(THUMBNAIL);
+    if let Some(art) = selection.cover(song.id) {
+        let image = egui::Image::new(&art.texture).fit_to_exact_size(size);
+        let image = ui.add(image.alt_text(format!("{} 새 사진", song.title)));
+        let stroke = egui::Stroke::new(2.0, theme::WARNING);
+        ui.painter()
+            .rect_stroke(image.rect, 2.0, stroke, egui::StrokeKind::Outside);
+    } else if let Some(thumbnail) = thumbnail {
+        let texture = thumbnails.texture(ui.ctx(), thumbnail);
+        let image = egui::Image::new(texture).fit_to_exact_size(size);
+        ui.add(image.alt_text(format!("{} 사진", song.title)));
+    } else {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let visuals = ui.visuals();
+        let color = visuals.weak_text_color().gamma_multiply(0.6);
+        ui.painter().rect_filled(
+            rect,
+            3.0,
+            visuals.widgets.inactive.bg_fill.gamma_multiply(0.6),
+        );
+        // 사진이 있다고 적혀 있는데 읽지 못한 곡은 물음표로 구별한다.
+        let mark = if song.has_artwork { "?" } else { "♪" };
+        let font = egui::FontId::proportional(18.0);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            mark,
+            font,
+            color,
+        );
+    }
+}
+
+fn table(
+    selection: &mut Selection,
+    thumbnails: &mut Thumbnails,
+    listing: &Listing,
+    ui: &mut egui::Ui,
+) {
+    let shown = selection.shown(listing);
     let mut toggled = None;
     let mut clicked = None;
     let available = ui.available_height();
@@ -201,20 +279,30 @@ fn table(selection: &mut Selection, shown: &[&SongEntry], ui: &mut egui::Ui) {
     TableBuilder::new(ui)
         .striped(true)
         .sense(Sense::click())
+        .cell_layout(Layout::left_to_right(Align::Center))
         .max_scroll_height(available)
         .auto_shrink(false)
         .column(Column::exact(24.0))
+        .column(Column::exact(THUMBNAIL + 4.0))
         .column(Column::remainder().at_least(160.0).clip(true))
         .column(resizable(200.0))
         .column(resizable(240.0))
         .column(Column::exact(56.0))
-        .column(Column::exact(56.0))
-        .header(ROW_HEIGHT, |mut header| {
-            for title in ["", "제목", "아티스트", "앨범", "시간", "사진"] {
-                header.col(|ui| {
-                    ui.strong(title);
-                });
+        .header(HEADER_HEIGHT, |mut header| {
+            header.col(|_| {});
+            header.col(|ui| {
+                ui.strong("사진");
+            });
+            for (by, title) in [
+                (SortBy::Title, "제목"),
+                (SortBy::Artist, "아티스트"),
+                (SortBy::Album, "앨범"),
+            ] {
+                header.col(|ui| sort_header(ui, selection, by, title));
             }
+            header.col(|ui| {
+                ui.strong("시간");
+            });
         })
         .body(|body| {
             body.rows(ROW_HEIGHT, shown.len(), |mut row| {
@@ -232,6 +320,8 @@ fn table(selection: &mut Selection, shown: &[&SongEntry], ui: &mut egui::Ui) {
                         toggled = Some(song.id);
                     }
                 });
+                let thumbnail = listing.thumbnails.get(&song.id);
+                row.col(|ui| album_art(ui, selection, thumbnails, song, thumbnail.map(|t| &**t)));
                 let seconds = song.duration_ms / 1000;
                 let time = format!("{}:{:02}", seconds / 60, seconds % 60);
                 row.col(|ui| {
@@ -245,14 +335,6 @@ fn table(selection: &mut Selection, shown: &[&SongEntry], ui: &mut egui::Ui) {
                     row.col(|ui| truncated(ui, text.as_deref().unwrap_or("-").into()));
                 }
                 row.col(|ui| truncated(ui, time.into()));
-                row.col(|ui| match selection.cover(song.id) {
-                    Some(art) => {
-                        let size = egui::Vec2::splat(ROW_HEIGHT - 4.0);
-                        let image = egui::Image::new(&art.texture).fit_to_exact_size(size);
-                        ui.add(image.alt_text(format!("{} 새 사진", song.title)));
-                    }
-                    None => truncated(ui, if song.has_artwork { "있음" } else { "-" }.into()),
-                });
                 if row.response().clicked() {
                     clicked = Some(song.id);
                 }
@@ -316,7 +398,8 @@ fn run(app: &mut App, action: Action) {
         }
         Action::AddToPlaylist(key) => {
             // 고른 순서가 아니라 목록에 보이는 순서로 담는다.
-            let ordered = songs.iter().map(|song| song.id);
+            let ordered = app.selection.sorted(&library.listing);
+            let ordered = ordered.into_iter().map(|song| song.id);
             let ordered: Vec<i64> = ordered.filter(|&id| app.selection.contains(id)).collect();
             app.add_to_playlist(key, &ordered);
         }
