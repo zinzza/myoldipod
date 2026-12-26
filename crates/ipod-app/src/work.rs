@@ -10,7 +10,7 @@ use std::time::Duration;
 use eframe::egui;
 use ipod_core::{
     Backup, BackupReason, BackupStore, Cover, Device, Error, Exported, Listing, Loudness,
-    PlaylistEdit, Progress, RestoreReport, SongEdit, SongEntry, SongToAdd, add_songs,
+    PlaylistEdit, Progress, RestoreReport, SongEdit, SongEntry, SongToAdd, StoredFile, add_songs,
     edit_playlists, edit_songs, embedded_cover, export_songs, level_volumes, list_songs,
     measure_loudness, remove_songs, set_covers, tr, trf,
 };
@@ -95,7 +95,8 @@ pub struct Library {
 #[derive(Debug, Clone)]
 pub struct BackupInfo {
     pub dir: PathBuf,
-    pub size: u64,
+    /// 다른 백업과 함께 쓰는 파일도 들어 있다.
+    pub files: Vec<StoredFile>,
     /// 음악 파일이 담긴 곡 수.
     pub songs: usize,
     /// 정리해도 되는 오래된 백업인지.
@@ -210,7 +211,7 @@ impl Worker {
         self.spawn(move |outbox| {
             let info = |(backup, outdated): (&Backup, bool)| BackupInfo {
                 dir: backup.dir().to_owned(),
-                size: backup.total_size(),
+                files: backup.stored_files(),
                 songs: backup.song_count(),
                 outdated,
             };

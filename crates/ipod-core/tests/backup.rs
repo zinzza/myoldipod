@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ipod_core::{Backup, Device, DeviceId, Error, RestoreReport};
+use ipod_core::{Backup, BackupStore, Device, DeviceId, Error, RestoreReport, freed_size};
 use tempfile::TempDir;
 
 const ID: DeviceId = [0x00, 0x0a, 0x27, 0x00, 0x12, 0x34, 0x56, 0x78];
@@ -174,4 +174,57 @@ fn refuses_to_back_up_a_device_without_a_database() {
     let dir = temp.path().join("backup");
     assert!(Backup::create(&device, &dir).is_err());
     assert!(!dir.exists());
+}
+
+fn size_on_disk(backups: &[&Backup]) -> u64 {
+    let files: Vec<_> = backups.iter().flat_map(|b| b.stored_files()).collect();
+    freed_size(&files)
+}
+
+#[test]
+fn backups_share_unchanged_files() {
+    const LIBRARY_SIZE: u64 = 300 * 1024;
+    let fixture = Fixture::new();
+    let store = BackupStore::new(fixture.temp.path().join("backups"));
+    let create = |name: &str| Backup::create(&fixture.device(), &store.root().join(name)).unwrap();
+    let first = create("1");
+    assert_eq!(size_on_disk(&[&first]), 3 + LIBRARY_SIZE);
+
+    fixture.write(CDB, b"new cdb");
+    let changed = fixture.contents();
+    let second = create("2");
+    let third = create("3");
+    assert_eq!(second.total_size(), 7 + LIBRARY_SIZE, "빠진 파일이 없다");
+    let all = [&first, &second, &third];
+    assert_eq!(size_on_disk(&all), 3 + 7 + LIBRARY_SIZE);
+    assert_eq!(size_on_disk(&all[..1]), 3, "나머지는 다른 백업도 쓴다");
+    assert_eq!(size_on_disk(&all[1..]), 7);
+    assert_eq!(size_on_disk(&all[2..]), 0);
+
+    // 함께 쓰던 백업을 지워도 남은 백업은 온전하다.
+    store.delete(first).unwrap();
+    store.delete(second).unwrap();
+    assert_eq!(size_on_disk(&[&third]), 7 + LIBRARY_SIZE);
+    fixture.write(CDB, b"broken");
+    fixture.write(LIBRARY, b"broken");
+    third.verify().unwrap();
+    third.restore(&fixture.device()).unwrap();
+    assert_eq!(fixture.contents(), changed);
+}
+
+#[test]
+fn does_not_share_files_that_differ() {
+    let fixture = Fixture::new();
+    let root = fixture.temp.path().join("backups");
+    let first = Backup::create(&fixture.device(), &root.join("1")).unwrap();
+    // 목록과 달라진 파일을 함께 쓰면 새 백업까지 망가진다.
+    fs::write(root.join("1").join(LIBRARY), b"damaged").unwrap();
+    let second = Backup::create(&fixture.device(), &root.join("2")).unwrap();
+    second.verify().unwrap();
+    assert!(first.verify().is_err(), "앞 백업은 고치지 않는다");
+    assert_eq!(size_on_disk(&[&second]), 300 * 1024);
+
+    let other = Device::new(fixture.root(), OTHER_ID);
+    let other = Backup::create(&other, &root.join("3")).unwrap();
+    assert_eq!(size_on_disk(&[&other]), 3 + 300 * 1024, "다른 기기의 백업");
 }

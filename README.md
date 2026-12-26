@@ -97,7 +97,7 @@ To play a song on your PC, click its cover or double-click its row. The next son
 
 ### Backups
 
-Backups are kept in `%USERPROFILE%\MyOldIPod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored.
+Backups are kept in `%USERPROFILE%\MyOldIPod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored. Files that did not change since the previous backup are stored only once and shared, so most backups take just a few MB. You can delete any backup without affecting the others.
 
 While `Back up` is checked, a backup is made before every change. Uncheck it next to the save button or on `Backups` if you don't want to keep one; the app remembers your choice. A copy is still made while writing, so the iPod can be put back if something fails, and it is deleted once the change is saved. Songs you delete without a backup cannot be brought back. Restoring always backs up the current state first.
 
@@ -190,7 +190,7 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 
 ### 백업
 
-백업은 `%USERPROFILE%\MyOldIPod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다.
+백업은 `%USERPROFILE%\MyOldIPod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다. 앞 백업과 똑같은 파일은 한 번만 저장해 함께 쓰므로 백업은 대부분 몇 MB다. 어느 백업을 지워도 나머지는 온전하다.
 
 `먼저 백업`이 켜져 있으면 아이팟을 고치기 전마다 백업한다. 남기고 싶지 않으면 저장 단추 옆이나 `백업` 화면에서 끈다. 고른 값은 다음에 켤 때도 그대로다. 꺼도 쓰는 동안에는 사본을 만들어 실패하면 되돌리고, 잘 저장하면 지운다. 백업을 끄고 지운 곡은 되살릴 수 없다. 복원할 때는 늘 지금 상태를 먼저 백업한다.
 

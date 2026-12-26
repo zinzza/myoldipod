@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::backup;
 use crate::library::{self, Staged};
 use crate::remove::is_song_location;
 use crate::{Backup, Device, Error, FileContext, RestoreReport};
@@ -89,20 +90,8 @@ impl BackupStore {
         if !self.root.exists() {
             return Ok(Vec::new());
         }
-        let mut backups = Vec::new();
-        for entry in fs::read_dir(&self.root).at(&self.root)? {
-            let path = entry.at(&self.root)?.path();
-            // 만들다 만 백업은 복원할 수 없다.
-            if path.extension().is_some_and(|ending| ending == "partial") {
-                continue;
-            }
-            if let Ok(backup) = Backup::open(&path)
-                && backup.is_for(device)
-            {
-                backups.push(backup);
-            }
-        }
-        backups.sort_by(|a, b| b.dir().cmp(a.dir()));
+        let mut backups = backup::list(&self.root)?;
+        backups.retain(|backup| backup.is_for(device));
         Ok(backups)
     }
 

@@ -1,7 +1,9 @@
 //! "백업" 화면.
 
+use std::slice;
+
 use eframe::egui::{self, Align, Align2, Layout, RichText, Sense, Ui, Vec2};
-use ipod_core::{BackupReason, plural, tr, trf};
+use ipod_core::{BackupReason, freed_size, plural, tr, trf};
 
 use crate::app::App;
 use crate::theme::{self, icon};
@@ -44,9 +46,9 @@ fn reason(backup: &BackupInfo) -> &'static str {
     }
 }
 
-fn megabytes(backups: &[BackupInfo]) -> String {
-    let size: u64 = backups.iter().map(|backup| backup.size).sum();
-    format!("{:.0} MB", size as f64 / 1e6)
+/// 이 백업들을 모두 지우면 비는 크기(MB).
+fn megabytes(backups: &[BackupInfo]) -> f64 {
+    freed_size(backups.iter().flat_map(|backup| &backup.files)) as f64 / 1e6
 }
 
 /// 아이팟에 저장하는 단추 곁에 두는, 백업을 남길지 고르는 칸.
@@ -145,7 +147,8 @@ fn page(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let count = backups.len();
         let (total, size) = (plural(count, "backup"), megabytes(&backups));
-        ui.label(RichText::new(trf!("{total}, {size}", "모두 {count}개, {size}")).weak());
+        let text = trf!("{total}, {size:.0} MB", "모두 {count}개, {size:.0} MB");
+        ui.label(RichText::new(text).weak());
         let outdated = backups.iter().filter(|backup| backup.outdated);
         let outdated: Vec<_> = outdated.cloned().collect();
         if !outdated.is_empty() {
@@ -167,8 +170,8 @@ fn page(app: &mut App, ui: &mut Ui) {
                 }
             }
             let note = tr!(
-                "A backup holds the song list and covers. Music files are included only for songs you deleted.",
-                "백업에는 곡 목록과 앨범 사진이 들어 있습니다. 음악 파일은 지운 곡의 것만 담습니다."
+                "A backup holds the song list and covers. Music files are included only for songs you deleted. Files that didn't change are stored once and shared, so each backup shows only the space you'd get back by deleting it.",
+                "백업에는 곡 목록과 앨범 사진이 들어 있습니다. 음악 파일은 지운 곡의 것만 담습니다. 바뀌지 않은 파일은 한 번만 저장해 함께 쓰므로, 백업마다 지우면 비는 크기를 적었습니다."
             );
             ui.label(RichText::new(note).small().weak());
         });
@@ -188,7 +191,11 @@ fn card(ui: &mut Ui, backup: &BackupInfo, idle: bool) -> Option<Action> {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(theme::strong(reason(backup)).size(14.5));
-                let mut text = format!("{}  ·  {:.1} MB", time(backup), backup.size as f64 / 1e6);
+                let mut text = format!(
+                    "{}  ·  {:.1} MB",
+                    time(backup),
+                    megabytes(slice::from_ref(backup))
+                );
                 if backup.songs > 0 {
                     let count = backup.songs;
                     let songs = plural(count, "deleted song");
@@ -271,7 +278,7 @@ pub fn show_delete_confirmation(app: &mut App, ctx: &egui::Context) {
     }
     let modal = theme::modal(ctx, "confirm-delete-backups").show(ctx, |ui| {
         ui.set_width(430.0);
-        let size = megabytes(backups);
+        let size = format!("{:.1} MB", megabytes(backups));
         let songs: usize = backups.iter().map(|backup| backup.songs).sum();
         match backups {
             [backup] => {

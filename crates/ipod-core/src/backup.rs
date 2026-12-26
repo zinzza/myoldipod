@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::device::MUSIC_DIR;
+use crate::disk::{self, StoredFile};
 use crate::remove::is_song_location;
 use crate::{Device, Error, FileContext};
 
@@ -31,7 +32,7 @@ struct Manifest {
     files: Vec<FileEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct FileEntry {
     /// 기기 최상위 폴더 기준 경로. 구분자는 `/`다.
     path: String,
@@ -49,6 +50,8 @@ pub struct RestoreReport {
 
 impl Backup {
     /// 기기를 새 폴더 `dir`에 백업한다. 기기에는 쓰지 않는다.
+    ///
+    /// 곁에 있는 앞 백업과 내용이 같은 파일은 디스크에 한 번만 저장하고 함께 쓴다.
     ///
     /// 도중에 실패하면 `dir`은 만들어지지 않고 `dir.partial`만 남는다.
     pub fn create(device: &Device, dir: &Path) -> Result<Self, Error> {
@@ -101,11 +104,33 @@ impl Backup {
             manifest,
         };
         backup.verify()?;
+        backup.share_files(dir);
         fs::rename(&partial, dir).at(dir)?;
         Ok(Self {
             dir: dir.to_owned(),
             ..backup
         })
+    }
+
+    /// `dir`과 같은 폴더에 있는 앞 백업과 내용이 같은 파일을 합친다.
+    ///
+    /// 합칠 수 없는 디스크이거나 앞 백업이 손상됐으면 복사한 파일을 그대로 둔다.
+    fn share_files(&self, dir: &Path) {
+        let previous = dir.parent().and_then(|root| list(root).ok());
+        let mut previous = previous.into_iter().flatten();
+        let Some(previous) =
+            previous.find(|backup| backup.manifest.device_id == self.manifest.device_id)
+        else {
+            return;
+        };
+        for file in &self.manifest.files {
+            let has_same = previous.manifest.files.contains(file);
+            let original = previous.dir.join(&file.path);
+            let is_same = |(size, sha1)| size == file.size && sha1 == file.sha1;
+            if has_same && hash_file(&original).is_ok_and(is_same) {
+                let _ = disk::share(&original, &self.dir.join(&file.path));
+            }
+        }
     }
 
     pub fn open(dir: &Path) -> Result<Self, Error> {
@@ -144,6 +169,14 @@ impl Backup {
 
     pub fn total_size(&self) -> u64 {
         self.manifest.files.iter().map(|file| file.size).sum()
+    }
+
+    /// 디스크에 저장된 파일들. 읽을 수 없는 파일은 뺀다.
+    pub fn stored_files(&self) -> Vec<StoredFile> {
+        let files = self.manifest.files.iter();
+        files
+            .filter_map(|file| StoredFile::read(&self.dir.join(&file.path)).ok())
+            .collect()
     }
 
     /// 백업 파일이 모두 있고 백업 당시와 같은지 확인한다.
@@ -216,6 +249,21 @@ impl Backup {
         }
         Ok(report)
     }
+}
+
+/// 폴더 `root`에 있는 모든 기기의 백업을 새것부터 나열한다. 읽을 수 없는 폴더는 건너뛴다.
+pub(crate) fn list(root: &Path) -> Result<Vec<Backup>, Error> {
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(root).at(root)? {
+        let path = entry.at(root)?.path();
+        // 만들다 만 백업은 복원할 수 없다.
+        if path.extension().is_some_and(|ending| ending == "partial") {
+            continue;
+        }
+        backups.extend(Backup::open(&path));
+    }
+    backups.sort_by(|a, b| b.dir.cmp(&a.dir));
+    Ok(backups)
 }
 
 fn device_id_text(device: &Device) -> String {
