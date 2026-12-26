@@ -9,6 +9,7 @@ use eframe::egui::{
 use ipod_core::{plural, tr, trf};
 
 use crate::app::{App, Connection, CoverTarget, FileDialog};
+use crate::backup_view;
 use crate::covers::search_name;
 use crate::keys;
 use crate::playback::{self, State, Track, TrackId};
@@ -141,7 +142,9 @@ fn actions(app: &mut App, ui: &mut Ui) {
             } else if response.clicked() {
                 app.add_queued_songs();
             }
-            if without_art > 0 {
+            backup_view::bar_choice(app, ui);
+            // 좁은 창에서는 뺀다. 목록의 곡마다 사진이 없다고 나와 있다.
+            if without_art > 0 && ui.available_width() > 60.0 {
                 let text = trf!(
                     "{without_art} without a cover",
                     "앨범 사진이 없는 곡 {without_art}곡"

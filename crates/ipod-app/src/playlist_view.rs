@@ -9,6 +9,7 @@ use eframe::egui::{
 use ipod_core::{Listing, SongEntry, plural, tr, trf};
 
 use crate::app::{App, Connection};
+use crate::backup_view;
 use crate::keys;
 use crate::library_view::{self, Thumbnails};
 use crate::playback::{self, Playback, TrackId};
@@ -96,6 +97,7 @@ fn save_bar(app: &mut App, ui: &mut Ui) {
             if ui.add_enabled(idle, discard).clicked() {
                 app.playlists.discard_changes();
             }
+            backup_view::bar_choice(app, ui);
             theme::bar_note(ui, text);
         });
     });

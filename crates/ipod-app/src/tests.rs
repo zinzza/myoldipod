@@ -974,6 +974,91 @@ fn explains_the_tool_buttons() {
     screenshot(&mut app, "33-단추-설명");
 }
 
+#[test]
+fn keeps_backups_only_when_asked() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut fixture = Fixture::new();
+    // 가장 좁은 창.
+    fixture.window = vec2(900.0, 600.0);
+    let folder = fixture.temp.path().join("backups");
+    let backups = || fs::read_dir(&folder).map_or(0, |entries| entries.count());
+    let mut app = library_app(&fixture, &SONGS);
+
+    // 처음에는 켜져 있다. 끄고 고치면 백업이 남지 않는다.
+    let edit_title = |app: &mut Harness<App>, title: &str| {
+        wait_enabled(app, "정보 고치기…");
+        click(app, "정보 고치기…");
+        app.get_by_label("제목").type_text(title);
+        app.run_steps(3);
+    };
+    click(&mut app, "A");
+    edit_title(&mut app, "가");
+    click(&mut app, "먼저 백업");
+    screenshot(&mut app, "34-백업-끄고-고치기");
+    click(&mut app, "아이팟에 저장");
+    wait_for(&mut app, "1곡의 정보를 고쳤습니다");
+    assert!(fixture.songs().iter().any(|song| song.title.contains('가')));
+    assert_eq!(backups(), 0);
+
+    // 앱을 다시 켜도 꺼져 있다.
+    drop(app);
+    app = fixture.app();
+    wait_for(&mut app, "아이팟 곡 목록 (4)");
+    let song = fixture.mp3("new.mp3", "E", "가수", "앨범");
+    drop_files(&mut app, &[&song]);
+    wait_for(&mut app, "아이팟에 1곡 넣기");
+    let row = ["목록 비우기", "먼저 백업", "아이팟에 1곡 넣기"];
+    let row = row.map(|label| app.get_by_label(label).rect());
+    assert!(row[0].right() <= row[1].left() && row[1].right() <= row[2].left());
+    screenshot(&mut app, "35-백업-끄고-넣기");
+    click(&mut app, "아이팟에 1곡 넣기");
+    wait_for(&mut app, "1곡을 넣었습니다");
+    assert_eq!((fixture.songs().len(), backups()), (5, 0));
+
+    // 끄고 지우다가 실패해도 아이팟은 처음으로 돌아온다.
+    wait_for(&mut app, "아이팟 곡 목록 (5)");
+    click(&mut app, "아이팟 곡 목록 (5)");
+    let before = fixture.songs();
+    let b = before.iter().find(|song| song.title == "B").unwrap();
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(fixture.device.music_dir().join(&b.location))
+        .unwrap();
+    click(&mut app, "B");
+    click(&mut app, "삭제…");
+    assert!(app.query_by_label_contains("되살릴 수 없습니다").is_some());
+    screenshot(&mut app, "36-백업-끄고-지우기");
+    click(&mut app, "지우기");
+    wait(&mut app, "실패", |app| app.state().busy.is_none());
+    drop(held);
+    assert_eq!(fixture.songs(), before);
+    assert_eq!(backups(), 0);
+
+    // 끄고 지우면 되돌릴 수 있다고 하지 않는다.
+    wait_enabled(&mut app, "삭제…");
+    click(&mut app, "삭제…");
+    click(&mut app, "지우기");
+    wait_for(&mut app, "1곡을 지웠습니다");
+    assert!(app.query_by_label_contains("되돌릴 수 있습니다").is_none());
+    assert_eq!((fixture.songs().len(), backups()), (4, 0));
+
+    // 백업 화면에서 다시 켜면 남는다.
+    click(&mut app, "백업");
+    screenshot(&mut app, "37-백업-꺼짐");
+    click(&mut app, "아이팟을 고치기 전마다 이 PC에 백업");
+    wait_for(&mut app, "아이팟 곡 목록 (4)");
+    click(&mut app, "아이팟 곡 목록 (4)");
+    click(&mut app, "C");
+    edit_title(&mut app, "다");
+    screenshot(&mut app, "38-백업-켜고-고치기");
+    click(&mut app, "아이팟에 저장");
+    wait_for(&mut app, "1곡의 정보를 고쳤습니다");
+    assert_eq!(backups(), 1);
+}
+
 fn press(app: &mut Harness<App>, place: egui::Pos2) {
     app.hover_at(place);
     app.drag_at(place);
@@ -1436,6 +1521,9 @@ fn english_tour() {
     click(&mut app, "Two");
     click(&mut app, "Delete…");
     check(&mut app, "delete");
+    click(&mut app, "Back up");
+    check(&mut app, "delete without a backup");
+    click(&mut app, "Back up");
     click(&mut app, "Delete");
     wait_for(&mut app, "Deleted 1 song.");
     wait_for(&mut app, "Songs on iPod (2)");

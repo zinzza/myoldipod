@@ -10,6 +10,7 @@ use eframe::egui::{
 use ipod_core::{Listing, SongEntry, Thumbnail, plural, tr, trf};
 
 use crate::app::{self, App, Connection, CoverTarget, FileDialog};
+use crate::backup_view;
 use crate::covers::search_name;
 use crate::keys;
 use crate::playback::{self, Playback, Track, TrackId};
@@ -177,6 +178,7 @@ fn cover_bar(app: &mut App, ui: &mut Ui) {
                     app.selection.clear_covers();
                 }
             });
+            backup_view::bar_choice(app, ui);
             let text = trf!(
                 "{covers} not on your iPod yet",
                 "아직 아이팟에 쓰지 않은 사진 {count}곡"
@@ -752,6 +754,7 @@ pub fn show_confirmation(app: &mut App, ctx: &egui::Context) {
         app.confirm_remove = false;
         return;
     }
+    let mut keep = app.keeps_backup();
     let modal = theme::modal(ctx, "confirm-remove").show(ctx, |ui| {
         ui.set_width(430.0);
         let count = songs.len();
@@ -775,13 +778,28 @@ pub fn show_confirmation(app: &mut App, ctx: &egui::Context) {
             }
         });
         ui.label(tr!(
-            "The music files are deleted from the iPod too. They are backed up to this PC first, so you can bring them back in “Backups”.",
-            "음악 파일도 아이팟에서 지웁니다. 먼저 PC에 백업하므로 ‘백업’ 화면에서 되돌릴 수 있습니다."
+            "The music files are deleted from the iPod too.",
+            "음악 파일도 아이팟에서 지웁니다."
         ));
+        backup_view::choice(ui, &mut keep);
+        match keep {
+            true => ui.label(tr!(
+                "The music files are backed up to this PC first, so you can bring them back in “Backups”.",
+                "음악 파일까지 PC에 백업하므로 ‘백업’ 화면에서 되돌릴 수 있습니다."
+            )),
+            false => ui.colored_label(
+                theme::palette(ui).warning,
+                tr!(
+                    "Without a backup, you won't be able to bring these songs back.",
+                    "백업하지 않으면 지운 곡을 되살릴 수 없습니다."
+                ),
+            ),
+        };
         let delete = theme::primary_button(tr!("Delete", "지우기")).icon(icon::DELETE);
         theme::modal_buttons(ui, delete, tr!("Cancel", "취소"))
     });
     let (confirmed, cancelled) = modal.inner;
+    app.set_keeps_backup(keep);
     if confirmed || cancelled || modal.should_close() {
         app.confirm_remove = false;
     }

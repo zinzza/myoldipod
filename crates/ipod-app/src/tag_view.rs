@@ -4,6 +4,7 @@ use eframe::egui::{self, RichText, Ui, vec2};
 use ipod_core::{SongEdit, SongEntry, plural, tr, trf};
 
 use crate::app::App;
+use crate::backup_view;
 use crate::theme::{self, icon};
 
 /// 고치는 중인 곡들과 입력한 글.
@@ -98,7 +99,7 @@ impl TagEditor {
     }
 
     /// (저장, 취소)를 눌렀는지.
-    fn show(&mut self, ui: &mut Ui) -> (bool, bool) {
+    fn show(&mut self, ui: &mut Ui, keep_backup: &mut bool) -> (bool, bool) {
         ui.set_width(430.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         let count = self.songs.len();
@@ -135,6 +136,8 @@ impl TagEditor {
             .small()
             .weak(),
         );
+        ui.add_space(4.0);
+        backup_view::choice(ui, keep_backup);
         let can_save = self.can_save();
         let save = theme::primary_button(tr!("Save to iPod", "아이팟에 저장")).icon(icon::SAVE);
         let (saved, cancelled) = theme::modal_buttons_if(ui, can_save, save, tr!("Cancel", "취소"));
@@ -143,11 +146,13 @@ impl TagEditor {
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    let mut keep = app.keeps_backup();
     let Some(editor) = &mut app.tag_editor else {
         return;
     };
-    let modal = theme::modal(ctx, "edit-tags").show(ctx, |ui| editor.show(ui));
+    let modal = theme::modal(ctx, "edit-tags").show(ctx, |ui| editor.show(ui, &mut keep));
     let (saved, cancelled) = modal.inner;
+    app.set_keeps_backup(keep);
     if saved {
         app.save_tags();
     } else if cancelled || modal.should_close() {

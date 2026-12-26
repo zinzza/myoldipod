@@ -173,7 +173,8 @@ impl App {
         if self.busy.is_some() || songs.is_empty() {
             return;
         }
-        self.worker.add_songs(&connected.device, songs);
+        self.worker
+            .add_songs(&connected.device, songs, self.settings.back_up);
         self.begin(tr!("Preparing…", "준비하는 중…"));
     }
 
@@ -189,6 +190,27 @@ impl App {
             self.worker.restore(&connected.device, &backup.dir);
             self.begin(tr!("Restoring…", "복원하는 중…"));
         }
+    }
+
+    /// 아이팟에 쓰기 전에 만든 백업을 남기는지.
+    pub(crate) fn keeps_backup(&self) -> bool {
+        self.settings.back_up
+    }
+
+    /// 다음에 켤 때도 쓰도록 저장한다. 저장하지 못해도 켜 둔 동안에는 고른 대로 한다.
+    pub(crate) fn set_keeps_backup(&mut self, keep: bool) {
+        if keep != self.settings.back_up {
+            self.settings.back_up = keep;
+            let _ = self.settings_file.save(&self.settings);
+        }
+    }
+
+    /// 아이팟에 쓰기 시작한다. 백업을 남기지 않을 때는 백업한다고 알리지 않는다.
+    fn begin_writing(&mut self, backing_up: &str, writing: &str) {
+        self.begin(match self.settings.back_up {
+            true => backing_up,
+            false => writing,
+        });
     }
 
     fn eject(&mut self) {
@@ -209,22 +231,27 @@ impl App {
     pub(crate) fn write_covers(&mut self) {
         if let Connection::Connected(connected) = &self.connection {
             let covers = self.selection.covers();
-            self.worker.write_covers(&connected.device, covers);
-            self.begin(tr!(
-                "Backing up and writing covers…",
-                "백업하고 앨범 사진을 쓰는 중…"
-            ));
+            self.worker
+                .write_covers(&connected.device, covers, self.settings.back_up);
+            self.begin_writing(
+                tr!(
+                    "Backing up and writing covers…",
+                    "백업하고 앨범 사진을 쓰는 중…"
+                ),
+                tr!("Writing covers…", "앨범 사진을 쓰는 중…"),
+            );
         }
     }
 
     pub(crate) fn remove_selected_songs(&mut self) {
         if let Connection::Connected(connected) = &self.connection {
             let songs = self.selection.ids();
-            self.worker.remove_songs(&connected.device, songs);
-            self.begin(tr!(
-                "Backing up and deleting songs…",
-                "백업하고 곡을 지우는 중…"
-            ));
+            self.worker
+                .remove_songs(&connected.device, songs, self.settings.back_up);
+            self.begin_writing(
+                tr!("Backing up and deleting songs…", "백업하고 곡을 지우는 중…"),
+                tr!("Deleting songs…", "곡을 지우는 중…"),
+            );
         }
     }
 
@@ -256,7 +283,8 @@ impl App {
         };
         let songs = library.listing.songs.iter();
         let songs = songs.filter(|song| needs_volume(song)).cloned().collect();
-        self.worker.level_volumes(&connected.device, songs);
+        self.worker
+            .level_volumes(&connected.device, songs, self.settings.back_up);
         self.begin(tr!(
             "Measuring how loud the songs are…",
             "곡마다 소리 크기를 재는 중…"
@@ -268,23 +296,34 @@ impl App {
         let editor = self.tag_editor.take();
         if let (Connection::Connected(connected), Some(editor)) = (&self.connection, editor) {
             let songs = editor.songs().to_vec();
-            self.worker
-                .edit_songs(&connected.device, songs, editor.edit());
-            self.begin(tr!(
-                "Backing up and saving song info…",
-                "백업하고 곡 정보를 쓰는 중…"
-            ));
+            self.worker.edit_songs(
+                &connected.device,
+                songs,
+                editor.edit(),
+                self.settings.back_up,
+            );
+            self.begin_writing(
+                tr!(
+                    "Backing up and saving song info…",
+                    "백업하고 곡 정보를 쓰는 중…"
+                ),
+                tr!("Saving song info…", "곡 정보를 쓰는 중…"),
+            );
         }
     }
 
     pub(crate) fn save_playlists(&mut self) {
         if let Connection::Connected(connected) = &self.connection {
             let edits = self.playlists.edits();
-            self.worker.save_playlists(&connected.device, edits);
-            self.begin(tr!(
-                "Backing up and saving playlists…",
-                "백업하고 재생목록을 쓰는 중…"
-            ));
+            self.worker
+                .save_playlists(&connected.device, edits, self.settings.back_up);
+            self.begin_writing(
+                tr!(
+                    "Backing up and saving playlists…",
+                    "백업하고 재생목록을 쓰는 중…"
+                ),
+                tr!("Saving playlists…", "재생목록을 쓰는 중…"),
+            );
         }
     }
 
@@ -668,9 +707,12 @@ impl App {
                     )
                 }));
             }
-            Message::SongsRemoved(count) => {
+            Message::SongsRemoved(count, has_backup) => {
                 self.finish(count.map(|count| {
                     let songs = plural(count, "song");
+                    if !has_backup {
+                        return trf!("Deleted {songs}.", "{count}곡을 지웠습니다.");
+                    }
                     trf!(
                         "Deleted {songs}. You can undo this in “Backups”.",
                         "{count}곡을 지웠습니다. ‘백업’ 화면에서 되돌릴 수 있습니다."

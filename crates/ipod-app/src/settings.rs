@@ -10,11 +10,16 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     /// 재생 막대의 음량. 0부터 1까지다.
     pub volume: f32,
+    /// 아이팟에 쓰기 전에 만든 백업을 남길지.
+    pub back_up: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 0.8 }
+        Self {
+            volume: 0.8,
+            back_up: true,
+        }
     }
 }
 
@@ -53,9 +58,15 @@ mod tests {
         let path = folder.path().join("inner").join("settings.json");
         let file = SettingsFile::new(path.clone());
         assert_eq!(file.load(), Settings::default());
-        let quiet = Settings { volume: 0.25 };
-        file.save(&quiet).unwrap();
-        assert_eq!(file.load(), quiet);
+        let changed = Settings {
+            volume: 0.25,
+            back_up: false,
+        };
+        file.save(&changed).unwrap();
+        assert_eq!(file.load(), changed);
+        // 전 버전이 저장한 파일에는 음량만 있다.
+        fs::write(&path, r#"{"volume": 0.25}"#).unwrap();
+        assert!(file.load().back_up);
         for (text, volume) in [("{", 0.8), ("{}", 0.8), (r#"{"volume": 7, "new": 1}"#, 1.0)] {
             fs::write(&path, text).unwrap();
             assert_eq!(file.load().volume, volume, "{text}");

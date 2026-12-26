@@ -59,8 +59,8 @@ pub enum Message {
     Restored(Result<RestoreReport, String>),
     /// 사진을 넣은 곡 수.
     CoversWritten(Result<usize, String>),
-    /// 지운 곡 수.
-    SongsRemoved(Result<usize, String>),
+    /// 지운 곡 수와, 되돌릴 백업을 남겼는지.
+    SongsRemoved(Result<usize, String>, bool),
     /// 정보를 고친 곡 수.
     SongsEdited(Result<usize, String>),
     /// 음량을 맞춘 곡 수와 소리를 잴 수 없던 곡 수.
@@ -106,6 +106,26 @@ impl BackupInfo {
     pub fn name(&self) -> String {
         let name = self.dir.file_name().unwrap_or_default();
         name.to_string_lossy().into_owned()
+    }
+}
+
+/// 아이팟에 쓰는 동안 되돌릴 수 있게 해 주는 백업.
+struct SafetyBackup {
+    store: BackupStore,
+    dir: PathBuf,
+    /// 일이 끝난 뒤에도 남길지.
+    keep: bool,
+}
+
+impl SafetyBackup {
+    /// 남기지 않기로 했으면 지운다. 아이팟을 되돌리지 못했으면 복원할 수 있게 남긴다.
+    fn finish<T>(&self, result: &Result<T, Error>) {
+        let is_needed = matches!(result, Err(Error::RollbackFailed { .. }));
+        if self.keep || is_needed || !self.dir.exists() {
+            return;
+        }
+        // 지우지 못해도 아이팟에는 문제가 없고, 백업 화면에서 지울 수 있다.
+        let _ = Backup::open(&self.dir).and_then(|backup| self.store.delete(backup));
     }
 }
 
@@ -166,6 +186,14 @@ impl Worker {
     fn spawn(&self, job: impl FnOnce(&Outbox) + Send + 'static) {
         let outbox = self.outbox.clone();
         thread::spawn(move || job(&outbox));
+    }
+
+    fn safety_backup(&self, reason: BackupReason, keep: bool) -> SafetyBackup {
+        SafetyBackup {
+            dir: self.backups.new_dir(reason),
+            store: self.backups.clone(),
+            keep,
+        }
     }
 
     pub fn load_library(&self, device: &Device) {
@@ -229,12 +257,12 @@ impl Worker {
         });
     }
 
-    pub fn add_songs(&mut self, device: &Device, songs: Vec<ReadySong>) {
+    pub fn add_songs(&mut self, device: &Device, songs: Vec<ReadySong>, keep_backup: bool) {
         // 남은 곡은 넣으면서 잰다. 두 군데에서 재느라 느려지지 않게 한다.
         self.stop_measuring.store(true, Ordering::Relaxed);
         self.stop_measuring = Arc::default();
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Adding, keep_backup);
         self.spawn(move |outbox| {
             let to_add: Vec<SongToAdd> = songs
                 .iter()
@@ -244,30 +272,28 @@ impl Worker {
                 })
                 .collect();
             let report = |progress: Progress| {
-                let (label, fraction) = describe(progress);
+                let (label, fraction) = describe(progress, backup.keep);
                 outbox.send(Message::Progress(label, Some(fraction)));
             };
-            let added = add_songs(
-                &device,
-                &to_add,
-                &store.new_dir(BackupReason::Adding),
-                report,
-            )
-            .map(|_| songs.iter().map(|song| song.id).collect())
-            .map_err(|error| error.to_string());
+            let added = add_songs(&device, &to_add, &backup.dir, report);
+            backup.finish(&added);
+            let added = added
+                .map(|_| songs.iter().map(|song| song.id).collect())
+                .map_err(|error| error.to_string());
             outbox.send(Message::Added(added));
         });
     }
 
-    pub fn write_covers(&self, device: &Device, covers: Vec<(i64, Arc<Cover>)>) {
+    pub fn write_covers(&self, device: &Device, covers: Vec<(i64, Arc<Cover>)>, keep_backup: bool) {
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Covers, keep_backup);
         self.spawn(move |outbox| {
             let covers: Vec<_> = covers
                 .iter()
                 .map(|(song, cover)| (*song, &**cover))
                 .collect();
-            let result = set_covers(&device, &covers, &store.new_dir(BackupReason::Covers));
+            let result = set_covers(&device, &covers, &backup.dir);
+            backup.finish(&result);
             outbox.send(Message::CoversWritten(
                 result
                     .map(|()| covers.len())
@@ -276,25 +302,27 @@ impl Worker {
         });
     }
 
-    pub fn remove_songs(&self, device: &Device, songs: Vec<i64>) {
+    pub fn remove_songs(&self, device: &Device, songs: Vec<i64>, keep_backup: bool) {
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Deleting, keep_backup);
         self.spawn(move |outbox| {
-            let result = remove_songs(&device, &songs, &store.new_dir(BackupReason::Deleting));
+            let result = remove_songs(&device, &songs, &backup.dir);
+            backup.finish(&result);
             outbox.send(Message::SongsRemoved(
                 result
                     .map(|()| songs.len())
                     .map_err(|error| error.to_string()),
+                backup.keep,
             ));
         });
     }
 
-    pub fn edit_songs(&self, device: &Device, songs: Vec<i64>, edit: SongEdit) {
+    pub fn edit_songs(&self, device: &Device, songs: Vec<i64>, edit: SongEdit, keep_backup: bool) {
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Editing, keep_backup);
         self.spawn(move |outbox| {
-            let backup_dir = store.new_dir(BackupReason::Editing);
-            let result = edit_songs(&device, &songs, &edit, &backup_dir);
+            let result = edit_songs(&device, &songs, &edit, &backup.dir);
+            backup.finish(&result);
             outbox.send(Message::SongsEdited(
                 result
                     .map(|()| songs.len())
@@ -324,9 +352,9 @@ impl Worker {
     }
 
     /// 아이팟에 있는 곡들의 소리 크기를 재고, 음량을 맞출 값을 적는다.
-    pub fn level_volumes(&self, device: &Device, songs: Vec<SongEntry>) {
+    pub fn level_volumes(&self, device: &Device, songs: Vec<SongEntry>, keep_backup: bool) {
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Volume, keep_backup);
         self.spawn(move |outbox| {
             let songs: Vec<&SongEntry> = songs.iter().collect();
             let count = songs.len();
@@ -338,19 +366,21 @@ impl Worker {
                 let fraction = 0.95 * done as f32 / count as f32;
                 outbox.send(Message::Progress(label, Some(fraction)));
             };
-            let backup_dir = store.new_dir(BackupReason::Volume);
-            let result = level_volumes(&device, &songs, &backup_dir, report)
+            let result = level_volumes(&device, &songs, &backup.dir, report);
+            backup.finish(&result);
+            let result = result
                 .map(|leveled| (leveled, count - leveled))
                 .map_err(|error| error.to_string());
             outbox.send(Message::VolumesLeveled(result));
         });
     }
 
-    pub fn save_playlists(&self, device: &Device, edits: Vec<PlaylistEdit>) {
+    pub fn save_playlists(&self, device: &Device, edits: Vec<PlaylistEdit>, keep_backup: bool) {
         let device = device.clone();
-        let store = self.backups.clone();
+        let backup = self.safety_backup(BackupReason::Playlists, keep_backup);
         self.spawn(move |outbox| {
-            let result = edit_playlists(&device, &edits, &store.new_dir(BackupReason::Playlists));
+            let result = edit_playlists(&device, &edits, &backup.dir);
+            backup.finish(&result);
             outbox.send(Message::PlaylistsSaved(
                 result.map_err(|error| error.to_string()),
             ));
@@ -606,7 +636,8 @@ fn watch_devices(find: &dyn Fn() -> Result<Vec<Device>, Error>, outbox: &Outbox)
     }
 }
 
-fn describe(progress: Progress) -> (String, f32) {
+/// `keeps_backup`가 아니면 백업한다고 알리지 않는다.
+fn describe(progress: Progress, keeps_backup: bool) -> (String, f32) {
     match progress {
         Progress::Measuring { done, count } => {
             let label = trf!(
@@ -616,7 +647,10 @@ fn describe(progress: Progress) -> (String, f32) {
             (label, 0.15 * done as f32 / count as f32)
         }
         Progress::Preparing => {
-            let label = tr!("Backing up and preparing…", "준비하고 백업하는 중…");
+            let label = match keeps_backup {
+                true => tr!("Backing up and preparing…", "준비하고 백업하는 중…"),
+                false => tr!("Preparing…", "준비하는 중…"),
+            };
             (label.to_owned(), 0.15)
         }
         Progress::Copying {
@@ -637,6 +671,47 @@ fn describe(progress: Progress) -> (String, f32) {
                 "앨범 사진과 곡 목록을 쓰는 중…"
             );
             (label.to_owned(), 0.95)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_backup_that_is_still_needed() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let device = ipod_core::testing::empty_nano(&folder.path().join("ipod"), [7; 8]);
+        let store = BackupStore::new(folder.path().join("backups"));
+        let failed = || Box::new(Error::OtherDevice);
+        let rolled_back = Error::RolledBack { cause: failed() };
+        let stuck = Error::RollbackFailed {
+            cause: failed(),
+            rollback: failed(),
+            backup: PathBuf::new(),
+        };
+        for (result, keep, is_left) in [
+            (Ok(()), true, true),
+            (Ok(()), false, false),
+            (Err(rolled_back), false, false),
+            // 이 백업을 복원해야 아이팟이 돌아온다.
+            (Err(stuck), false, true),
+        ] {
+            let backup = SafetyBackup {
+                dir: store.new_dir(BackupReason::Editing),
+                store: store.clone(),
+                keep,
+            };
+            // 쓰기 전에 실패해 백업이 없을 수도 있다.
+            backup.finish(&result);
+            Backup::create(&device, &backup.dir).unwrap();
+            backup.finish(&result);
+            assert_eq!(backup.dir.exists(), is_left, "{result:?}, {keep}");
+            assert_eq!(store.list(&device).unwrap().len(), usize::from(is_left));
+            if is_left {
+                store.delete(Backup::open(&backup.dir).unwrap()).unwrap();
+            }
         }
     }
 }

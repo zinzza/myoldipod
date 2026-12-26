@@ -49,7 +49,7 @@ $env:MYOLDIPOD_BACKUP = "<백업 폴더>"; $env:MYOLDIPOD_MUSIC = "<음악 폴�
 | `crates/ipod-cli` | 명령줄 도구 `myoldipod-cli` |
 | `crates/ipod-app` | 화면 앱 `MyOldIPod.exe`: 끌어다 놓기, 곡 목록, 곡 듣기, 표지 검색, 재생목록, 백업과 복원 |
 
-화면 앱의 설정(음량)은 `사용자 폴더\MyOldIPod\settings.json`에 있다.
+화면 앱의 설정(음량, 백업을 남길지)은 `사용자 폴더\MyOldIPod\settings.json`에 있다.
 
 테스트에 쓰는 `tone.m4a`와 `lossless.m4a`는 ffmpeg로 만든 소리다. 다른 사람의 음악을 넣지 않는다.
 

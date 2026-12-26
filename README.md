@@ -40,7 +40,7 @@ Unofficial. Not affiliated with Apple. · 비공식 프로그램이며 Apple과 
 - **Tidy up.** Fix titles, artists, and albums, fill in missing covers, delete songs, and make playlists.
 - **Even volume.** Songs are measured so that the iPod can play loud and quiet ones at a similar volume.
 - **Copy back.** Save songs from the iPod to your PC.
-- **Backed up first.** Every change to the iPod is backed up to your PC before it is written.
+- **Backed up first.** Every change to the iPod is backed up to your PC before it is written. You can turn this off.
 
 The app is in English, or in Korean if Windows is displayed in Korean.
 
@@ -99,6 +99,8 @@ To play a song on your PC, click its cover or double-click its row. The next son
 
 Backups are kept in `%USERPROFILE%\MyOldIPod\Backups`. They hold the iPod's song database and album art. When you delete songs in this app, their music files are saved too, so restoring brings them back. Music files removed any other way cannot be restored.
 
+While `Back up` is checked, a backup is made before every change. Uncheck it next to the save button or on `Backups` if you don't want to keep one; the app remembers your choice. A copy is still made while writing, so the iPod can be put back if something fails, and it is deleted once the change is saved. Songs you delete without a backup cannot be brought back. Restoring always backs up the current state first.
+
 Old backups are not deleted automatically. `Delete old backups…` removes the ones you no longer need. It keeps the 5 newest, the very first one, the ones you made yourself, and the ones that hold deleted songs.
 
 ### Privacy
@@ -136,7 +138,7 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 - **정리.** 제목, 아티스트, 앨범을 고치고, 사진이 없는 곡에 사진을 채우고, 곡을 지우고, 재생목록을 만든다.
 - **고른 음량.** 곡마다 소리 크기를 재어, 큰 곡과 작은 곡을 아이팟이 비슷한 크기로 들려주게 한다.
 - **PC로 꺼내기.** 아이팟에 든 곡을 PC에 저장한다.
-- **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다.
+- **백업 먼저.** 아이팟을 고치기 전마다 PC에 백업한다. 끌 수도 있다.
 
 한국어 Windows에서는 한국어로, 다른 언어의 Windows에서는 영어로 나온다. 화면 모습은 [위의 영어 화면](#english)과 같다.
 
@@ -189,6 +191,8 @@ This creates `target\release\MyOldIPod.exe`. Developer notes are in [Docs/develo
 ### 백업
 
 백업은 `%USERPROFILE%\MyOldIPod\Backups`에 있다. 아이팟의 곡 데이터베이스와 앨범 사진이 들어간다. 이 앱에서 지운 곡은 음악 파일도 함께 백업하므로 복원하면 돌아온다. 다른 방법으로 지운 음악 파일은 돌아오지 않는다.
+
+`먼저 백업`이 켜져 있으면 아이팟을 고치기 전마다 백업한다. 남기고 싶지 않으면 저장 단추 옆이나 `백업` 화면에서 끈다. 고른 값은 다음에 켤 때도 그대로다. 꺼도 쓰는 동안에는 사본을 만들어 실패하면 되돌리고, 잘 저장하면 지운다. 백업을 끄고 지운 곡은 되살릴 수 없다. 복원할 때는 늘 지금 상태를 먼저 백업한다.
 
 오래된 백업을 자동으로 지우지 않는다. `오래된 백업 정리…`를 누르면 필요 없는 것을 지운다. 최근 5개, 맨 처음 백업, 직접 만든 백업, 지운 곡이 든 백업은 남긴다.
 

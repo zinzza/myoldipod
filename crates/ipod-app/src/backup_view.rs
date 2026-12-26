@@ -49,6 +49,23 @@ fn megabytes(backups: &[BackupInfo]) -> String {
     format!("{:.0} MB", size as f64 / 1e6)
 }
 
+/// 아이팟에 저장하는 단추 곁에 두는, 백업을 남길지 고르는 칸.
+pub fn choice(ui: &mut Ui, keep: &mut bool) {
+    let help = tr!(
+        "Keeps a copy of the song list and covers on this PC, so you can undo the change in “Backups”. When this is off, the copy is deleted once everything has been written. Your choice is remembered",
+        "곡 목록과 앨범 사진의 사본을 이 PC에 남겨, ‘백업’ 화면에서 되돌릴 수 있게 합니다. 끄면 잘 저장한 뒤에 사본을 지웁니다. 고른 값은 다음에도 그대로입니다"
+    );
+    ui.checkbox(keep, tr!("Back up", "먼저 백업"))
+        .on_hover_text(help);
+}
+
+/// 화면 아래 줄에 두는 `choice`. 고르면 바로 저장한다.
+pub fn bar_choice(app: &mut App, ui: &mut Ui) {
+    let mut keep = app.keeps_backup();
+    ui.add_enabled_ui(app.busy.is_none(), |ui| choice(ui, &mut keep));
+    app.set_keeps_backup(keep);
+}
+
 /// 백업 하나에서 누른 단추.
 enum Action {
     Restore,
@@ -66,14 +83,7 @@ fn page(app: &mut App, ui: &mut Ui) {
     let idle = app.busy.is_none();
     let backups = app.connected().map(|connected| connected.backups.clone());
     ui.horizontal(|ui| {
-        theme::title(
-            ui,
-            tr!("Backups", "백업"),
-            tr!(
-                "Saved to this PC before every change to your iPod",
-                "아이팟을 고치기 전마다 이 PC에 백업합니다"
-            ),
-        );
+        theme::title(ui, tr!("Backups", "백업"), "");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button =
                 theme::primary_button(tr!("Back up now", "지금 백업하기")).icon(icon::SAVE);
@@ -82,6 +92,15 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+    let mut keep = app.keeps_backup();
+    ui.add_enabled_ui(idle, |ui| {
+        let text = tr!(
+            "Back up to this PC before every change to your iPod",
+            "아이팟을 고치기 전마다 이 PC에 백업"
+        );
+        ui.checkbox(&mut keep, text);
+    });
+    app.set_keeps_backup(keep);
     let Some(backups) = backups else {
         theme::empty_state(
             ui,
@@ -110,10 +129,16 @@ fn page(app: &mut App, ui: &mut Ui) {
             ui,
             icon::HISTORY,
             tr!("No backups yet", "아직 백업이 없습니다"),
-            tr!(
-                "One is made for you before anything on the iPod changes",
-                "아이팟을 고치기 전에 자동으로 만들어집니다"
-            ),
+            match keep {
+                true => tr!(
+                    "One is made for you before anything on the iPod changes",
+                    "아이팟을 고치기 전에 자동으로 만들어집니다"
+                ),
+                false => tr!(
+                    "Click “Back up now” to make one",
+                    "‘지금 백업하기’를 누르면 만들어집니다"
+                ),
+            },
         );
         return;
     }
