@@ -35,7 +35,7 @@
 gh release view v0.1.0 --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
 ```
 
-README의 다운로드 배지는 최신 버전의 `MyOldIPod.exe`만 센다. 스크립트가 확인하며 받는 1회가 들어 있다.
+README의 다운로드 배지는 두 개다. `downloads`는 모든 버전의 모든 파일을, `downloads (latest)`는 최신 버전의 `MyOldIPod.exe`만 센다. 둘 다 스크립트가 확인하며 받는 1회가 들어 있다.
 
 이미 공개한 버전의 파일은 바꾸지 않는다. 고친 뒤 버전을 올려 새로 배포한다.
 
