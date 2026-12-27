@@ -11,7 +11,7 @@
 [Watch the 20-second intro · 20초 소개 영상 보기 (MP4, sound · 소리 포함)](assets/intro.mp4)
 
 [![Latest release](https://img.shields.io/github/v/release/zinzza/myoldipod)](https://github.com/zinzza/myoldipod/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/zinzza/myoldipod/total)](https://github.com/zinzza/myoldipod/releases)
+[![Downloads of the latest version](https://img.shields.io/github/downloads/zinzza/myoldipod/latest/MyOldIPod.exe?displayAssetName=false&label=downloads%20%28latest%29)](https://github.com/zinzza/myoldipod/releases/latest)
 [![Test](https://github.com/zinzza/myoldipod/actions/workflows/test.yml/badge.svg)](https://github.com/zinzza/myoldipod/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey)
